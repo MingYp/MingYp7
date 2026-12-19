@@ -6,6 +6,8 @@
 //       通道按实例分发，旧页面销毁不拆掉新的页面。下载只提示，不写文件。
 // ─────────────────────────────────────────────────────────────
 
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 
 import 'browser_domain.dart';
@@ -164,6 +166,22 @@ class BrowserPlatformBridge {
       <String, Object?>{..._identity, 'text': text},
     );
     return shared ?? false;
+  }
+
+  /// 抓取当前网页的长截图（PNG 字节）；失败时抛出带中文原因的异常。
+  ///
+  /// 抓取由原生分段滚动完成，采集完恢复原滚动位置；这里只负责发起与取回结果。
+  Future<Uint8List> longScreenshot() async {
+    _requireAttached();
+    final Uint8List? png = await _channel.invokeMethod<Uint8List>(
+      'longScreenshot',
+      <String, Object?>{..._identity},
+    );
+    // 拿不到图片字节时明确报错，不用空结果冒充成功。
+    if (png == null || png.isEmpty) {
+      throw StateError('长截图没有返回图片内容');
+    }
+    return png;
   }
 
   /// 页面离开时撤销本实例；迟到的旧 detach 由原生会话号保护，不影响新实例。

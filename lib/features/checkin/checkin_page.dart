@@ -14,6 +14,7 @@ import '../../theme/app_empty_state.dart';
 
 import 'package:flutter/services.dart';
 
+import '../../platform/home_widget_sync.dart';
 import '../../theme/app_widgets.dart';
 import '../../pages/tool_switcher.dart';
 import 'checkin_apps.dart';
@@ -637,6 +638,8 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
         await CheckinRepository.toggleSign(id, key);
         // 签到不重排提醒：用户已接受已签项目不会自动停止当天提醒。
         await _reloadAfterSave(syncNotifications: false);
+        // 打卡状态变了，同步刷新桌面小组件上的今日打卡文案。
+        unawaited(HomeWidgetSync.refresh());
         // 提示区分三种语义：取消、补签（过去日期）、今日打卡。
         _message(
           signed

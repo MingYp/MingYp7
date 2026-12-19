@@ -8,6 +8,14 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // 本地 OCR 用的 Tesseract4Android 只在 jitpack 上发布；仓库按 group 限定，
+        // 避免让其它依赖去 jitpack 找包。
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeGroup("cz.adaptech.tesseract4android")
+            }
+        }
     }
 }
 

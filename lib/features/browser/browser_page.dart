@@ -2658,6 +2658,46 @@ class _BrowserPageState extends BrowserTabState {
     await _load(Uri.parse(translated));
   }
 
+  /// 抓取当前网页的长截图并让用户保存到本地。
+  ///
+  /// 抓取由原生分段滚动完成，采集完恢复原滚动位置；保存位置由系统文件选择器决定。
+  Future<void> _longScreenshot() async {
+    // 页面未就绪时没有可抓取的稳定内容。
+    if (!_ready || !_hasPage || _loading) return;
+    final BrowserPlatformBridge? bridge = _platform;
+    // 平台桥未连接时无法调用原生抓取。
+    if (bridge == null) {
+      _showMessage('网页平台桥尚未连接，无法长截图');
+      return;
+    }
+    // 抓取期间给出等待提示：长页面需要逐段滚动，可能要几秒。
+    _showMessage('正在抓取长截图，请稍候…');
+    try { // 抓取或保存失败只提示原因，网页本身不受影响
+      final Uint8List png = await bridge.longScreenshot();
+      // 抓取期间页面可能已关闭，此时不再弹保存框。
+      if (!mounted) return;
+      // 文件名用当前标题，去掉路径分隔符等非法字符。
+      final String safeName = (_title.isEmpty ? '网页长截图' : _title)
+          .replaceAll(RegExp(r'[\/:*?"<>|]'), '_')
+          .trim();
+      final Uri? saved = await FilePicker.saveFile(
+        dialogTitle: '保存网页长截图',
+        fileName: '${safeName.isEmpty ? '网页长截图' : safeName}.png',
+        bytes: png,
+        mimeType: 'image/png',
+        type: FileType.custom,
+        allowedExtensions: const <String>['png'],
+      );
+      // 用户取消保存不提示失败，只在真正保存后提示成功。
+      if (mounted && saved != null) {
+        _showMessage('长截图已保存');
+      }
+    } catch (error) {
+      // 抓取或保存失败只提示原因，网页本身不受影响。
+      if (mounted) _showMessage('网页长截图失败：${_errorText(error)}');
+    }
+  }
+
   /// 把当前网页标题与网址交给系统分享面板；只发起分享选择，不自动选择目标应用。
   Future<void> _sharePage() async {
     // 页面未完成加载或正在加载时没有稳定的标题与网址可分享。
@@ -2951,6 +2991,9 @@ class _BrowserPageState extends BrowserTabState {
         case 'share':
           // 分享失败只提示，不影响当前网页与剪贴板。
           unawaited(_sharePage());
+        // 网页长截图：抓整页长图并交给系统保存，不改动网页内容。
+        case 'longScreenshot':
+          unawaited(_longScreenshot());
         // 视频嗅探：列出本页已加载的视频地址，用户点选下载后才进入原确认页。
         case 'videos':
           // 嗅探本身不发起下载，也不读取登录态。
@@ -3032,6 +3075,11 @@ class _BrowserPageState extends BrowserTabState {
         value: 'share',
         enabled: _ready && _hasPage && !_loading,
         child: const Text('分享到其他 App'),
+      ),
+      PopupMenuItem<String>(
+        value: 'longScreenshot',
+        enabled: _ready && _hasPage && !_loading,
+        child: const Text('网页长截图：整页存成一张长图'),
       ),
       PopupMenuItem<String>(
         value: 'videos',

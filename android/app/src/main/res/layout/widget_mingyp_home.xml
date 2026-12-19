@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  桌面小组件布局：上排两个信息块（打卡、倒计时），下排一个快捷新笔记入口。
+  取舍：全部用系统 RemoteViews 支持的基础控件（LinearLayout/TextView/ImageView/Button），
+        不使用需要更高 API 或不支持的控件，保证在旧系统上也能显示。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_mingyp_background"
+    android:padding="12dp">
+
+    <!-- 上排：打卡状态与倒计时两个块 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:baselineAligned="false">
+
+        <!-- 打卡块 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_checkin_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="今日打卡"
+                android:textColor="@android:color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_checkin_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="点击进入签到中心"
+                android:textColor="#D0D0D0"
+                android:textSize="12sp"
+                android:maxLines="2" />
+
+            <Button
+                android:id="@+id/widget_checkin_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="36dp"
+                android:text="去打卡"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 倒计时块 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_timer_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="计时倒计时"
+                android:textColor="@android:color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_timer_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="点击进入计时器"
+                android:textColor="#D0D0D0"
+                android:textSize="12sp"
+                android:maxLines="2" />
+
+            <Button
+                android:id="@+id/widget_timer_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="36dp"
+                android:text="看倒计时"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 下排：快捷新笔记 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingTop="6dp">
+
+        <TextView
+            android:id="@+id/widget_note_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="快捷新笔记"
+            android:textColor="@android:color/white"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/widget_note_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="36dp"
+            android:text="新建"
+            android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>

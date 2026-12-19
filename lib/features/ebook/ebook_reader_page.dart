@@ -1332,7 +1332,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       return;
     }
     _translationBusy = true;
-    try {
+    try { // 翻译在后台进行，失败只提示原因，不影响阅读与批注
       final String translated = await EbookWordTranslateService.translate(text);
       // 请求期间页面可能已关闭，此时不再弹窗。
       if (!mounted) return;
@@ -2516,6 +2516,7 @@ class _PagerHostState extends State<_PagerHost> {
 /// 页脚高度由 `footerHeight` 预留，即使全屏隐藏页脚，
 /// 上层排版也按同一高度计算行数，保证切全屏不会让正文重新折行。
 class _ChapterPage extends StatelessWidget {
+  /// 构造：页内容、位置、批注与回调齐备；翻译回调与批注回调同源。
   const _ChapterPage({
     required this.data,
     required this.style,
@@ -2530,6 +2531,7 @@ class _ChapterPage extends StatelessWidget {
     required this.clearRevision,
     required this.onSelection,
     required this.onAnnotate,
+    required this.onTranslate,
   });
   final EbookPageData data;
   final TextStyle style;
@@ -2542,6 +2544,9 @@ class _ChapterPage extends StatelessWidget {
   final EbookSearchHit? searchHit;
   final ValueChanged<EbookTextSelection?> onSelection;
   final EbookAnnotateCallback onAnnotate;
+
+  /// 取词翻译回调：与正文页共用同一入口。
+  final EbookTranslateCallback onTranslate;
   // 页脚固定高度：预留出来，避免有页脚和无页脚时正文行数变化导致位置跳动。
   static const double footerHeight = 28;
 
@@ -2566,6 +2571,8 @@ class _ChapterPage extends StatelessWidget {
             clearRevision: clearRevision,
             onSelection: onSelection,
             onAnnotate: onAnnotate,
+            // 取词翻译：页脚文本页与正文共用同一回调。
+            onTranslate: onTranslate,
           ),
         ),
         // 非全屏才显示页码与百分比，全屏时保持纯粹的正文。

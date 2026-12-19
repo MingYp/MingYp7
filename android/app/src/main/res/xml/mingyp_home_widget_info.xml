@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件声明：最小宽度 250dp、最小高度 110dp，支持横向与纵向拉伸。
+  取舍：initialLayout 指向本应用自带的 RemoteViews 布局，不依赖系统默认模板。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/widget_mingyp_home"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:previewLayout="@layout/widget_mingyp_home"
+    android:widgetCategory="home_screen" />

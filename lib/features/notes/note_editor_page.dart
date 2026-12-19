@@ -27,7 +27,9 @@ import 'notes_search_domain.dart';
 import 'notes_outline_domain.dart';
 import 'notes_attachments_domain.dart';
 import 'notes_annotation_page.dart';
+import 'notes_image_ocr_domain.dart';
 import 'notes_attachments_service.dart';
+import '../../platform/ocr_service.dart';
 import 'notes_repository.dart';
 import 'notes_reminders_dialog.dart';
 import 'notes_templates_page.dart';
@@ -971,6 +973,57 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
+  /// 识别图片文字：选图 → 本地 OCR → 把识别文本插入正文选区处。
+  ///
+  /// 识别全程在设备上完成，图片不上传；识别结果只是正文草稿，用户可继续编辑。
+  Future<void> _recognizeImageText() async {
+    // 不可操作或正在预览时不允许识别：预览态里改原文会让两边对不上。
+    if (!_canAct || _preview) return;
+    // 先记下当前正文与选区：选图与识别期间内容可能变化，插回时按这一份计算。
+    final String content = _contentCtrl.text;
+    final TextSelection selection = _editorSelection;
+    // 选图与识别期间锁正文和保存。
+    setState(() => _busy = true);
+    try { // 选图、识别与插入失败都只报告本次操作，原正文保持可用
+      final Uint8List? bytes = await NotesImagesService.pickImageBytes();
+      // 用户取消选图时结束，不写入任何内容。
+      if (bytes == null) return;
+      // 本地识别：图片与文字都不上传任何服务器。
+      final OcrResult result = await OcrService.recognize(bytes);
+      // 识别结果为空时明确提示，不插入空白段落。
+      final String markdown = buildOcrMarkdown(result.lines);
+      if (markdown.trim().isEmpty) { // 识别不出文字时不插入空白段落
+        _showMessage('没有识别出文字，换一张更清晰的图片试试');
+        return;
+      }
+      // 选区可能反向（起点大于终点），统一按小的在前计算替换区间。
+      final int start = selection.baseOffset < selection.extentOffset
+          ? selection.baseOffset
+          : selection.extentOffset;
+      final int end = selection.baseOffset < selection.extentOffset
+          ? selection.extentOffset
+          : selection.baseOffset;
+      // 把识别文本插到选区处（只替换选中的那一段）。
+      final String next = content.replaceRange(start, end, markdown);
+      // 用计算好的结果替换正文并把光标移到文本之后。
+      _contentCtrl.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: start + markdown.length),
+      );
+      _contentFocus.requestFocus();
+      _showMessage('识别完成，文字已插入正文，可继续编辑');
+    } // 识别或插入失败只报告本次操作，原正文保持可用。
+    catch (error) {
+      _showMessage('识别图片文字失败，原正文未修改：$error');
+    } finally {
+      // 无论成败都解锁，并重算脏状态（正文确实被改过）。
+      if (mounted) {
+        setState(() => _busy = false); // 识别结束或失败都恢复可编辑状态
+        _checkDirty();
+      }
+    }
+  }
+
   /// 插入附件：选择非图片文件并暂存，把引用写进正文选区处。
   Future<void> _insertAttachment() async {
     // 不可操作或正在预览时不允许插附件：预览态里改原文会让两边对不上。
@@ -1664,6 +1717,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           onInsertImage: _insertImage,
           onInsertAttachment: _insertAttachment,
           onAnnotateImage: _insertAnnotatedImage,
+          onRecognizeImageText: _recognizeImageText,
           codeMode: _codeMode,
           onToggleCodeMode: _toggleCodeMode,
         ),

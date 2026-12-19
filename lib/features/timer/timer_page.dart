@@ -24,6 +24,7 @@ import 'countdown_focus_page.dart';
 import 'stopwatch_export_domain.dart';
 import 'stopwatch_export_service.dart';
 import 'time_calendar_page.dart';
+import '../../platform/home_widget_sync.dart';
 import 'timer_client.dart';
 import 'timer_cycle_domain.dart';
 import 'timer_cycle_editor.dart';
@@ -179,9 +180,13 @@ class _TimerPageState extends State<TimerPage>
 
   /// 计时客户端状态变化：悬浮窗出现时补启动引擎，并刷新界面。
   void _changed() {
+    // 页面已销毁就不再响应状态变化，避免离页后仍触发界面写入。
     if (!mounted) return;
+    // 悬浮窗出现说明计时引擎已在运行，此时补一次就绪请求。
     if (_client.state.overlayVisible) _ensureTimerReady();
     setState(() {});
+    // 计时状态变了，同步刷新桌面小组件上的倒计时文案。
+    unawaited(HomeWidgetSync.refresh());
   }
 
   /// 向计时引擎请求一次当前状态。

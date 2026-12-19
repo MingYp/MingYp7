@@ -51,13 +51,27 @@
             <!-- 桌面入口不放在主页面本身，而由下面八个 activity-alias 承担：
                  应用的图标和名称是打包时固定的资源，想切换只能准备多个入口、再逐个启用或停用。
                  主页面自己不带 LAUNCHER 过滤器，否则无法在换图标时把旧入口藏起来。 -->
-            <!-- 系统分享接收：其他应用分享文字/链接时把本应用列为目标，只接收纯文本。 -->
+        <!-- 系统分享接收：其他应用分享文字/链接时把本应用列为目标，只接收纯文本。 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
+        <!-- 桌面小组件：打卡状态、计时倒计时与快捷新笔记三个入口。
+             只读应用写入的显示快照并跳回应用，业务写入仍由应用本体完成；
+             exported 为 true 是系统要求：桌面需要跨进程绑定小组件提供者。 -->
+        <receiver
+            android:name=".AppWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/mingyp_home_widget_info" />
+        </receiver>
         <!-- 八套内置桌面图标各一个入口，全部指向主页面；名称相同，只有图标不同。
              清单里只有第一套默认启用，其余由 LauncherIconHost 按用户的选择启用对应的一个、停用其他；
              只有自定义快捷方式已经固定在桌面时才会全部隐藏，任何时刻桌面上都只留一个入口。

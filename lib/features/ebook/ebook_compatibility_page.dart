@@ -1,6 +1,6 @@
 // 职责：读取全书章节的解析结果，按章汇总缺失/不支持图片与纯文本降级信息。
 // 对外入口：EbookCompatibilityPage；显式进入后才扫描，原文、进度、批注均不写入。
-// 取舍：检查包内资源声明与解析降级，不声称像素解码或实际呈现已成功；不扩展SVG。
+// 取舍：检查包内资源声明与解析降级，不声称像素解码或实际呈现已成功；SVG 已可渲染，不在此重复声明为不支持。
 
 import 'dart:async';
 
@@ -102,7 +102,7 @@ class _EbookCompatibilityPageState extends State<EbookCompatibilityPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             const Text(
-              '只读扫描包内章节和资源声明；不下载远程图片，不执行脚本。复杂CSS、字体、交互与SVG仍不支持。图片损坏或像素解码问题仍可能在打开图片时才发现。',
+              '只读扫描包内章节和资源声明；不下载远程图片，不执行脚本。复杂CSS、字体与交互仍不支持；SVG 矢量图可以显示。图片损坏或像素解码问题仍可能在打开图片时才发现。',
             ),
             Text(
               '已扫描 $_scanned / ${widget.document.chapters.length} 章；图片事件 $_images 个，已知不可用 $_unsupported 个。',

@@ -1,9 +1,10 @@
 /*
- * 职责：浏览器按需使用的 Android 小桥，只接页内查找、下载提示与手动系统浏览器。
+ * 职责：浏览器按需使用的 Android 小桥，只接页内查找、下载提示、手动系统浏览器与网页长截图。
  * 对外入口：主引擎注册本 FlutterPlugin；Dart 经 com.love.mingyp/browser_platform 调用。
  * 取舍：通过 WebView 插件公开 ExternalApi 取得指定实例，不反射、不改依赖源码；
  *       查找词交给原生 WebView 而不是网页 JavaScript，下载只通知、不保存文件。
- *       HTTP(s) 外开只选通用浏览器，不把网页深链交给其它应用，也不清任何存储。
+ *       HTTP(s) 外开只选通用浏览器，不把网页深链交给其它应用，也不清任何存储；
+ *       长截图只抓当前窗口里可见的页面区域，采集完恢复原滚动位置，不改网页内容。
  */
 package com.love.mingyp
 
@@ -210,6 +211,18 @@ class BrowserPlatformPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                         documentScripts[id] = Pair(session, handle)
                     }
                     result.success(true)
+                }
+                // 网页长截图：分段滚动抓取并拼成一张长图，失败时给出中文原因。
+                "longScreenshot" -> {
+                    val id = number(call, "id")
+                    val session = number(call, "session")
+                    val view = requireView(id, session).view.get()
+                        ?: error("网页视图已经释放。")
+                    val host = activity ?: error("当前没有可用窗口，无法长截图。")
+                    WebLongScreenshot(view, host).capture(
+                        { png -> result.success(png) },
+                        { reason -> result.error("BROWSER_LONG_SCREENSHOT", reason, null) },
+                    )
                 }
                 // 不认识的协议交还Flutter，不做宽泛的任意命令执行。
                 else -> result.notImplemented()

@@ -3,6 +3,7 @@
 // 对外入口：readEpubImageBytes()；EbookRichSource 只供同模块解析器记录原 DOM 事件。
 // 取舍：格式只有标签与有限 inline 粗斜体，图片零字符宽；所有返回值均为纯数据。
 //       ZIP 只解所需图片，输出流在写入前限制 12MiB，不相信声明大小，不写文件/联网。
+//       位图与 SVG 都按原字节读出：解析与绘制交给上层，避免这里引入渲染依赖。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:typed_data';
@@ -24,6 +25,9 @@ const Set<String> _bitmapExtensions = <String>{
   '.webp',
   '.bmp',
 };
+
+// EPUB 里允许的矢量图扩展名：SVG 是文本资源，按字节读出后交给 SVG 渲染器解析。
+const Set<String> _vectorExtensions = <String>{'.svg'};
 final RegExp _controlPathRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _schemeRe = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:');
 
@@ -74,18 +78,19 @@ String? _resolveImagePath(String htmlPath, String source) {
   return _canonicalImagePath(path) ? path : null;
 }
 
-/// 按需返回一张本地位图的原始字节；严格规范路径、存在/文件类型、压缩法及签名校验。
-/// 只接受 PNG/JPEG/GIF/WebP/BMP；SVG/远程/加密/符号链接明确报错，实际解压超过 12MiB 即停。
+/// 按需返回一张包内图片资源的原始字节；严格规范路径、存在/文件类型、压缩法及大小校验。
+///
+/// 接受位图（PNG/JPEG/GIF/WebP/BMP）与矢量图（SVG）；远程、加密、符号链接明确报错，
+/// 实际解压超过 12MiB 即停。SVG 是文本资源，这里同样按字节读出，由渲染层自行解析。
 Uint8List readEpubImageBytes(Uint8List bytes, String path) {
-  if (!_canonicalImagePath(path)) {
+  if (!_canonicalImagePath(path)) { // 路径不是包内规范相对路径时直接拒绝
     throw const FormatException('EPUB 图片路径不是包内规范相对路径');
   }
   final String extension = p.posix.extension(path).toLowerCase();
-  if (!_bitmapExtensions.contains(extension)) {
-    // 只支持已知位图格式：SVG 等矢量图在 WebView 里有独立通路，不能塞进位图解码器。
-    throw FormatException(
-      extension == '.svg' ? 'SVG 图片暂不支持' : '不支持的 EPUB 图片类型：$extension',
-    );
+  if (!_bitmapExtensions.contains(extension) && // 既不是位图也不是 SVG 时拒绝
+      !_vectorExtensions.contains(extension)) {
+    // 只支持已知位图与 SVG：其它格式没有解码通路，明确拒绝而不是交给上层乱猜。
+    throw FormatException('不支持的 EPUB 图片类型：$extension');
   }
   try {
     // 公共目录 API 不读取任何文件内容，避免 ZipDecoder 构造时解压其他条目/符号链接。
@@ -93,8 +98,8 @@ Uint8List readEpubImageBytes(Uint8List bytes, String path) {
     final List<ZipFileHeader> matches = directory.fileHeaders
         .where((ZipFileHeader header) => header.filename == path)
         .toList();
-    if (matches.isEmpty) throw FormatException('EPUB 图片不存在：$path');
-    if (matches.length != 1) throw FormatException('EPUB 图片路径重复，无法确定资源：$path');
+    if (matches.isEmpty) throw FormatException('EPUB 图片不存在：$path'); // 包里没有这个资源时明确报错
+    if (matches.length != 1) throw FormatException('EPUB 图片路径重复，无法确定资源：$path'); // 同名资源重复时无法确定用哪个
     final ZipFileHeader header = matches.single;
   final ZipFile? file = header.file;
   if (file == null || path.endsWith('/')) {
@@ -103,7 +108,7 @@ Uint8List readEpubImageBytes(Uint8List bytes, String path) {
     }
     final int attributes = header.externalFileAttributes ?? 0;
     final int unixType = (attributes >> 16) & 0xf000;
-    if ((attributes & 0x10) != 0 ||
+    if ((attributes & 0x10) != 0 || // 目录或符号链接不是图片内容
         ((header.versionMadeBy >> 8) == 3 &&
             unixType != 0 &&
             unixType != 0x8000)) {
@@ -124,14 +129,14 @@ Uint8List readEpubImageBytes(Uint8List bytes, String path) {
     throw const FormatException('EPUB 单张图片超过 12MiB 解压上限');
     }
     final InputStreamBase? compressed = file.rawContent;
-    if (compressed == null) throw const FormatException('EPUB 图片压缩内容缺失');
+    if (compressed == null) throw const FormatException('EPUB 图片压缩内容缺失'); // 缺少压缩内容时无法解压
     final _LimitedImageOutput output = _LimitedImageOutput();
-    if (file.compressionMethod == ZipFile.zipCompressionStore) {
+    if (file.compressionMethod == ZipFile.zipCompressionStore) { // 不压缩的条目直接写出
       output.writeInputStream(compressed);
-    } else if (file.compressionMethod == ZipFile.zipCompressionDeflate) {
+    } else if (file.compressionMethod == ZipFile.zipCompressionDeflate) { // Deflate 条目走限额流解压
       // Inflate.stream 的写入经过限额流；不能先使用 file.content 再检查大小。
       Inflate.stream(compressed, output);
-    } else {
+    } else { // 其它压缩方式不支持
       throw FormatException('EPUB 图片压缩方式不支持：${file.compressionMethod}');
     }
   final Uint8List result = Uint8List.fromList(output.getBytes());
@@ -149,9 +154,9 @@ Uint8List readEpubImageBytes(Uint8List bytes, String path) {
     throw const FormatException('EPUB 图片扩展名与位图内容不一致');
     }
     return result;
-  } on FormatException {
+  } on FormatException { // 格式异常时按资源不可用处理
     rethrow;
-  } catch (error) {
+  } catch (error) { // 其它异常同样按资源不可用处理
     throw FormatException('EPUB 图片读取失败：$error');
   }
 }

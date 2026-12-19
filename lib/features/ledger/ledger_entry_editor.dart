@@ -29,6 +29,7 @@ Future<String?> showLedgerEntryEditor({
   int initialType = 0,
   LedgerEntryDraft? draft,
   int? bookId,
+  String? dateKey,
 }) => Navigator.of(context).push<String>(
   MaterialPageRoute<String>(
     fullscreenDialog: true,
@@ -40,6 +41,8 @@ Future<String?> showLedgerEntryEditor({
       draft: entry == null ? draft : null,
       // 新建时默认落在调用方指定的账本；编辑时以原流水的账本为准。
       defaultBookId: bookId,
+      // 截图识别带入的日期；为空时表单仍用当天。
+      initialDateKey: dateKey,
     ),
   ),
 );
@@ -88,6 +91,7 @@ class _EntryEditorPage extends StatefulWidget {
     this.template,
     this.editingTemplate = false,
     this.defaultBookId,
+    this.initialDateKey,
   });
 
   final LedgerSnapshot snapshot;
@@ -100,6 +104,9 @@ class _EntryEditorPage extends StatefulWidget {
 
   /// 新建流水时的默认账本；为空表示使用默认账本。
   final int? defaultBookId;
+
+  /// 新建流水时的预填日期 yyyy-MM-dd；为空表示使用当天。
+  final String? initialDateKey;
 
   /// 创建流水编辑页状态；表单输入、选中分类账户与保存状态都活在下面那个 State 里。
   @override
@@ -182,8 +189,9 @@ class _EntryEditorPageState extends State<_EntryEditorPage> {
     _tags = TextEditingController(text: entry?.tags.join('，') ?? '');
     _excludeStats = entry?.excludeStats ?? false;
     // 模板不存日期；每次使用只在表单初始化当天，由用户修改后手动保存。
+    // 截图识别带入的日期优先于当天，但仍由用户确认后保存。
     _date = TextEditingController(
-      text: entry?.date ?? ledgerDateKey(DateTime.now()),
+      text: entry?.date ?? widget.initialDateKey ?? ledgerDateKey(DateTime.now()),
     );
     // 账本：编辑沿用原流水归属；新建用调用方指定的账本；都没有则默认账本。
     _bookId = entry?.bookId ?? widget.defaultBookId ?? 1;

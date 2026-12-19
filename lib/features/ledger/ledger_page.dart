@@ -22,6 +22,7 @@ import 'ledger_categories_page.dart';
 import 'ledger_csv_export_domain.dart';
 import 'ledger_refunds_page.dart';
 import 'ledger_books_page.dart';
+import 'ledger_screenshot_page.dart';
 import 'ledger_csv_import_page.dart';
 import 'ledger_domain.dart';
 import 'ledger_insights_domain.dart';
@@ -892,6 +893,8 @@ class _LedgerPageState extends State<LedgerPage> {
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(builder: (_) => const LedgerJobsPage()),
               );
+            } else if (action == 'screenshot') { // 截图识别：本地 OCR 后预填收支表单
+              unawaited(_screenshotEntry());
             } else if (action == 'month_start') { // 账期起始日偏好，只影响流水窗口统计
               unawaited(_editMonthStartDay());
             }
@@ -935,6 +938,14 @@ class _LedgerPageState extends State<LedgerPage> {
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(Icons.work_outline),
                 title: Text('求职进度'),
+              ),
+            ),
+            PopupMenuItem<String>(
+              value: 'screenshot',
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.photo_camera_back_outlined),
+                title: Text('截图识别记账（选支付截图自动填金额时间）'),
               ),
             ),
             PopupMenuItem<String>(
@@ -1169,6 +1180,30 @@ class _LedgerPageState extends State<LedgerPage> {
     if (next == _bookId) return;
     setState(() => _bookId = next); // 切换账本后重新查询
     await _reload();
+  }
+
+  /// 截图识别记账：选支付截图 → 本地识别 → 预填收支表单交给用户确认。
+  ///
+  /// 识别全程在设备上完成，截图不上传；识别失败只提示原因，不写任何账目。
+  Future<void> _screenshotEntry() async {
+    // 刷新中不接受截图识别，避免用旧快照预填表单。
+    if (_refreshing || _snapshot == null) return;
+    // 打开期间锁住其它写入入口，避免识别途中被别的操作改掉快照。
+    setState(() => _editorOpen = true);
+    try { // 识别与表单提交失败只提示原因，账本内容保持不变
+      final String? date = await showLedgerScreenshotEntry(
+        context,
+        snapshot: _snapshot!,
+      );
+      // 保存成功后刷新流水列表；取消时不刷新。
+      if (date != null && mounted) await _reload();
+    } catch (error) {
+      // 识别或表单失败只提示原因，账本内容保持不变。
+      if (mounted) _showMessage('截图识别记账失败：$error');
+    } finally {
+      // 无论成败都释放写入锁。
+      if (mounted) setState(() => _editorOpen = false);
+    }
   }
 
   /// 打开账本管理页：新建、重命名与删除都在独立页面完成。

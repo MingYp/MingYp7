@@ -19,6 +19,7 @@ class NotesEditorToolbar extends StatelessWidget {
     required this.onInsertImage,
     required this.onInsertAttachment,
     required this.onAnnotateImage,
+    required this.onRecognizeImageText,
     required this.codeMode,
     required this.onToggleCodeMode,
   });
@@ -37,6 +38,9 @@ class NotesEditorToolbar extends StatelessWidget {
 
   /// 插入图片并做标注的回调；由页面负责选图、打开标注页与写回正文。
   final VoidCallback onAnnotateImage;
+
+  /// 识别图片文字的回调；由页面负责选图、调用识别并把文本写回正文。
+  final VoidCallback onRecognizeImageText;
 
   /// 当前是否处于代码编辑模式（等宽字体、Tab 缩进、换行自动缩进）。
   final bool codeMode;
@@ -95,6 +99,11 @@ class NotesEditorToolbar extends StatelessWidget {
               tooltip: '插入本地图片（保存私有副本）',
               onPressed: enabled ? onInsertImage : null,
               icon: const Icon(Icons.add_photo_alternate_outlined, size: 22),
+            ),
+            IconButton(
+              tooltip: '识别图片文字（把截图或照片里的文字变成正文）',
+              onPressed: enabled ? onRecognizeImageText : null,
+              icon: const Icon(Icons.text_snippet_outlined, size: 22),
             ),
             IconButton(
               tooltip: '插入图片并标注（画线、圈重点）',

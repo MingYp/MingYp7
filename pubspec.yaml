@@ -4,7 +4,7 @@ name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
 # 沿用0.2.9版本名，构建63承载统一查找、资料整理、报表与输入助手这批升级。
-version: 0.2.9+107
+version: 0.2.9+111
 
 environment:
   sdk: ^3.13.3
@@ -34,6 +34,8 @@ dependencies:
   path_provider: ^2.1.6
   # 图文段落高度不固定，按段落索引定位用于字符锚点/书签/朗读导航。
   scrollable_positioned_list: ^0.3.8
+  # EPUB 里的 SVG 矢量图：纯 Dart 渲染，不引入原生库，可在阅读器里直接显示。
+  flutter_svg: ^2.6.0
   sqflite: ^2.4.6
   timezone: ^0.11.2
   webview_flutter: ^4.14.1
@@ -52,3 +54,5 @@ flutter:
   # 内置桌面图标在设置页里的预览图；与安卓图标资源由同一个开发脚本生成，画面保持一致。
   assets:
     - assets/launcher/
+    # 本地 OCR 的语言包：设备端识别中英文用，不联网、不上传图片。
+    - assets/tessdata/

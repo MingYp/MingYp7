@@ -36,6 +36,8 @@ class MainActivity : FlutterActivity() {
     private var shareUiChannel: MethodChannel? = null
     // 冷启动时缓存分享内容（文字或图片临时副本路径），等 Dart 主动调用 consumeSharedText 领取。
     private var pendingShare: Map<String, Any?>? = null
+    // 桌面小组件通道：写快照与回传点击动作都走这里，卸载时一起注销。
+    private var homeWidgetPlugin: HomeWidgetPlugin? = null
     // 保护层只归当前窗口，不能沿用配置重建前的 View；异步首帧回调用对象身份防止复活旧 cover。
     private var alarmCover: View? = null
     private var alarmWindowRequested = false
@@ -80,6 +82,13 @@ class MainActivity : FlutterActivity() {
         if (!flutterEngine.plugins.has(PdfRenderPlugin::class.java)) {
             flutterEngine.plugins.add(PdfRenderPlugin())
         }
+        // 本地 OCR：只在主引擎注册，识别在后台线程完成，不阻塞界面。
+        if (!flutterEngine.plugins.has(OcrPlugin::class.java)) {
+            flutterEngine.plugins.add(OcrPlugin(applicationContext))
+        }
+        // 桌面小组件通道：只在主引擎注册，接收显示快照与点击动作。
+        homeWidgetPlugin = HomeWidgetPlugin(applicationContext)
+        homeWidgetPlugin?.attach(flutterEngine.dartExecutor.binaryMessenger)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TimerHost.UI_CHANNEL)
         timerUiChannel = channel
         TimerHost.registerUi(this, channel)
@@ -132,6 +141,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // 先缓存再让 Flutter 初始化，防止入口意图比 Dart 安装监听更早到达。
         cacheOpenTimerIntent(intent)
+        // 小组件点击的冷启动意图：同样先缓存，等 Dart 领取。
+        homeWidgetPlugin?.onNewIntent(intent)
         cacheOpenAlarmIntent(intent)
         cacheOpenEbookIntent(intent)
         cacheSharedTextIntent(intent)
@@ -142,6 +153,8 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         // 通知/浮窗用 CLEAR_TOP + SINGLE_TOP 回到已有页面；缓存优先，attach 后才能交付事件。
         setIntent(intent)
+        // 小组件点击：识别出动作后交给 Dart 决定打开哪个页面。
+        homeWidgetPlugin?.onNewIntent(intent)
         cacheOpenTimerIntent(intent)
         cacheOpenAlarmIntent(intent)
         cacheOpenEbookIntent(intent)

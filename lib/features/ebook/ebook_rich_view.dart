@@ -8,10 +8,12 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'ebook_domain.dart';
 import 'ebook_features.dart';
@@ -186,6 +188,7 @@ class _EbookSelectableTextState extends State<EbookSelectableText> {
             // 默认复制也是显式按钮动作；不在长按或添加批注时偷偷写剪贴板。
             ...editable.contextMenuButtonItems,
             if (selection != null) ...<ContextMenuButtonItem>[
+              // 逐个高亮颜色生成按钮，颜色枚举顺序即按钮顺序。
               for (final EbookHighlightColor color
                   in EbookHighlightColor.values)
                 ContextMenuButtonItem(
@@ -1222,6 +1225,7 @@ class _MixedPagerHostState extends State<_MixedPagerHost> {
                     ),
             ),
           ),
+          // 非全屏时才显示这层全屏遮罩；全屏下不留空白层。
           if (!widget.layout.fullscreen)
             SizedBox(
               height: _MixedPagerHost.footerHeight,
@@ -1247,9 +1251,18 @@ class _MixedPagerHostState extends State<_MixedPagerHost> {
 // #region 独立图片页、本地元数据及受限解码
 // 元数据先读尺寸再决定解码上限，避免为长图先分配原始巨像素位图。
 class _LocalImageData {
-  const _LocalImageData(this.bytes, this.width, this.height);
+  /// 构造：isSvg 为真时表示这是矢量图，尺寸来自 SVG 声明而非位图解码。
+  const _LocalImageData(
+    this.bytes,
+    this.width,
+    this.height, {
+    this.isSvg = false,
+  });
   final Uint8List bytes;
   final int width, height;
+
+  /// 是否为 SVG 矢量图；位图为 false。
+  final bool isSvg;
 }
 
 /// 单张 EPUB 图片页：负责解码、纵向滚动与「已呈现」上报。
@@ -1345,6 +1358,13 @@ class _EpubImagePageState extends State<_EpubImagePage> {
       widget.fileName,
       path,
     );
+    // SVG 是矢量图：没有位图头可解析，交给 SVG 渲染器按声明尺寸处理。
+    if (path.toLowerCase().endsWith('.svg')) {
+      final _LocalImageData? svg = _readSvg(bytes);
+      // SVG 解析失败时抛出格式错误，由外层降级为占位提示。
+      if (svg == null) throw const FormatException('SVG 图片解析失败');
+      return svg;
+    }
     final ui.ImmutableBuffer buffer = await ui.ImmutableBuffer.fromUint8List(
       bytes,
     );
@@ -1360,6 +1380,46 @@ class _EpubImagePageState extends State<_EpubImagePage> {
     } finally {
       descriptor?.dispose();
       buffer.dispose();
+    }
+  }
+
+  /// 解析 SVG 字节并取出声明尺寸；解析失败或没有尺寸时返回 null。
+  ///
+  /// 这里只做轻量校验：确认它是 SVG 文本并取出一个可用的宽高，
+  /// 真正的绘制交给 flutter_svg，避免自己实现矢量渲染。
+  _LocalImageData? _readSvg(Uint8List bytes) {
+    try { // SVG 解析失败时按占位处理
+      final String text = utf8.decode(bytes);
+      // 必须含 svg 根标签才认为是矢量图，防止把任意文本当图渲染。
+      if (!text.contains('<svg')) return null;
+      // 从根标签里读 width/height：优先用绝对尺寸，其次用 viewBox。
+      final RegExpMatch? sizeMatch = RegExp(
+        r'<svg[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"',
+      ).firstMatch(text);
+      if (sizeMatch != null) { // 优先用根标签的绝对尺寸
+        final double width = double.tryParse(sizeMatch.group(1)!) ?? 0;
+        final double height = double.tryParse(sizeMatch.group(2)!) ?? 0;
+        // 尺寸为正才可用；否则退回 viewBox 或默认比例。
+        if (width > 0 && height > 0) {
+          return _LocalImageData(bytes, width.round(), height.round(), isSvg: true);
+        }
+      }
+      final RegExpMatch? viewBoxMatch = RegExp(
+        r'<svg[^>]*\bviewBox="[\d.]+\s+[\d.]+\s+([0-9.]+)\s+([0-9.]+)"',
+      ).firstMatch(text);
+      if (viewBoxMatch != null) { // 没有绝对尺寸时用 viewBox
+        final double width = double.tryParse(viewBoxMatch.group(1)!) ?? 0;
+        final double height = double.tryParse(viewBoxMatch.group(2)!) ?? 0;
+        // viewBox 尺寸为正时按它计算显示比例。
+        if (width > 0 && height > 0) {
+          return _LocalImageData(bytes, width.round(), height.round(), isSvg: true);
+        }
+      }
+      // 两者都拿不到时按 4:3 兜底，至少让图能显示出来。
+      return _LocalImageData(bytes, 4, 3, isSvg: true);
+    } catch (_) {
+      // 不是合法 UTF-8 文本或格式异常时按解析失败处理。
+      return null;
     }
   }
 
@@ -1435,7 +1495,7 @@ class _EpubImagePageState extends State<_EpubImagePage> {
                     children: <Widget>[
                       Flexible(child: _placeholder('图片读取失败：${snapshot.error}')),
                       TextButton(
-                        onPressed: () => setState(() => _data = _load()),
+                        onPressed: () => setState(() => _data = _load()), // 重试时重新读取这张图
                         child: const Text('重试图片'),
                       ),
                     ],
@@ -1485,12 +1545,12 @@ class _EpubImagePageState extends State<_EpubImagePage> {
               final int decodeRevision = _decodeRevision;
               return NotificationListener<ScrollNotification>(
                 onNotification: (ScrollNotification notification) {
-                  if (notification.metrics.axis != Axis.vertical) return false;
-                  if (notification is ScrollStartNotification ||
+                  if (notification.metrics.axis != Axis.vertical) return false; // 只处理纵向滚动手势
+                  if (notification is ScrollStartNotification || // 起止滚动时清掉拖动标记
                       notification is ScrollEndNotification) {
                     _userDragNotified = false;
                   }
-                  if (notification is ScrollUpdateNotification &&
+                  if (notification is ScrollUpdateNotification && // 用户主动拖动时上报一次
                       notification.dragDetails != null &&
                       (notification.scrollDelta ?? 0).abs() > 0 &&
                       !_userDragNotified) {
@@ -1508,7 +1568,19 @@ class _EpubImagePageState extends State<_EpubImagePage> {
                       minHeight: constraints.maxHeight,
                     ),
                     child: Center(
-                      child: Image.memory(
+                      child: data.isSvg
+                          // SVG 是矢量图：按声明尺寸直接绘制，不需要位图采样。
+                          ? SvgPicture.memory(
+                              data.bytes,
+                              width: width,
+                              height: height,
+                              fit: BoxFit.fill,
+                              placeholderBuilder: (BuildContext context) =>
+                                  const Center(
+                                    child: CircularProgressIndicator(),
+                                  ),
+                            )
+                          : Image.memory(
                         data.bytes,
                         width: width,
                         height: height,
@@ -1527,7 +1599,7 @@ class _EpubImagePageState extends State<_EpubImagePage> {
                               int? frame,
                               bool synchronouslyLoaded,
                             ) {
-                              if (mounted &&
+                              if (mounted && // 同一代次才恢复呈现资格
                                   decodeRevision == _decodeRevision) {
                                 _presented(
                                   !_loading &&

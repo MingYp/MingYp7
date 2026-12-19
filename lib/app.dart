@@ -28,6 +28,8 @@ import 'pages/home_page.dart';
 import 'features/notes/notes_repository.dart';
 import 'features/notes/notes_images_domain.dart';
 import 'features/notes/notes_editor_domain.dart';
+import 'features/notes/notes_page.dart';
+import 'platform/home_widget_service.dart';
 import 'platform/share_receive_service.dart';
 import 'theme/app_theme.dart';
 import 'toolbox/toolbox_controller.dart';
@@ -101,6 +103,8 @@ class _MingYpAppState extends State<MingYpApp> {
     );
     // 系统分享接收：挂上暖启动监听并领取冷启动缓存的分享文本。
     unawaited(_attachShareReceiver());
+    // 桌面小组件：挂上点击监听并领取冷启动缓存的动作。
+    unawaited(_attachHomeWidget());
   }
 
   /// 挂上系统分享监听并处理冷启动缓存内容；失败只记日志，不阻断应用启动。
@@ -113,6 +117,40 @@ class _MingYpAppState extends State<MingYpApp> {
     } catch (error) {
       // 非 Android 或通道失败不影响其他功能。
       debugPrint('系统分享接收通道连接失败：$error');
+    }
+  }
+
+  /// 挂上桌面小组件监听并领取冷启动动作；失败只记日志，不阻断启动。
+  Future<void> _attachHomeWidget() async {
+    try { // 通道不可用或领取失败时只记日志，不阻断启动
+      HomeWidgetService.attach(_handleHomeWidgetAction);
+      final HomeWidgetAction? pending = await HomeWidgetService.consumePending();
+      // 冷启动时原生可能已缓存一次小组件动作，立即执行。
+      if (pending != null && mounted) _handleHomeWidgetAction(pending);
+    } catch (error) {
+      // 非 Android 或通道失败不影响其他功能。
+      debugPrint('桌面小组件通道连接失败：$error');
+    }
+  }
+
+  /// 处理小组件动作：按动作打开对应页面；新笔记直接进编辑器。
+  void _handleHomeWidgetAction(HomeWidgetAction action) {
+    if (!mounted || _navigator.currentState == null) return;
+    switch (action) {
+      // 打开签到中心。
+      case HomeWidgetAction.checkin:
+        _navigator.currentState!.pushNamed<void>('/tool/checkin');
+      // 打开计时器。
+      case HomeWidgetAction.timer:
+        _navigator.currentState!.pushNamed<void>('/timer');
+      // 新建笔记：直接进入空白编辑器，用户写完再保存。
+      case HomeWidgetAction.newNote:
+        _navigator.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            settings: const RouteSettings(name: '/tool/notes'),
+            builder: (_) => const NotesPage(openNewOnReady: true),
+          ),
+        );
     }
   }
 

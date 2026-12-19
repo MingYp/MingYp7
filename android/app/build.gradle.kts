@@ -60,4 +60,7 @@ dependencies {
     // 屏蔽元素需要在页面脚本运行前注入：WebViewCompat 提供文档开始注入的稳定接口，
     // 否则 closed shadow root 一旦创建就无法进入。版本与 WebView 插件自带的一致。
     implementation("androidx.webkit:webkit:1.15.0")
+    // 本地 OCR 引擎：截图识别记账与图片文字识别共用同一套识别能力，
+    // 全部在设备上完成，图片与文字都不上传任何服务器。
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.8.0")
 }

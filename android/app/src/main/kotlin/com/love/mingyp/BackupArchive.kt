@@ -33,7 +33,7 @@ internal object BackupArchive {
         }
     }
     // 白名单版本与Dart数据库迁移版本同步；低版本可升级，高版本必须拒绝恢复。
-    val versions = linkedMapOf("notes.db" to 6, "ebook.db" to 8, "timer.db" to 12,
+    val versions = linkedMapOf("notes.db" to 7, "ebook.db" to 8, "timer.db" to 12,
         "checkin.db" to 14, "browser.db" to 5, "ledger.db" to 12, "calc.db" to 7,
         "table.db" to 5, "toolbox.db" to 1)
     val keys = versions.keys.map { "databases/$it" } + listOf(
