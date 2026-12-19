@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 职责：应用在系统各处显示的名称，供清单里的 application 与各桌面入口别名共用。
+     取舍：只写这一处，八个内置图标入口引用同一个字符串，改名时不会漏掉某一个入口。 -->
+<resources>
+    <string name="app_name" translatable="false">MingYp</string>
+</resources>

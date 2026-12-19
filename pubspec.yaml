@@ -1,0 +1,54 @@
+# 职责：声明工具箱的 Flutter 依赖与资源；入口由 flutter pub get/构建工具读取。
+# 取舍：界面和业务仍用 Dart；平台适配按需声明，图片 ZIP 直接复用已锁定解析库而不升级版本。
+name: mingyp
+description: "A new Flutter project."
+publish_to: 'none'
+# 沿用0.2.9版本名，构建63承载统一查找、资料整理、报表与输入助手这批升级。
+version: 0.2.9+106
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  # 明列已使用的 ZIP 依赖，EPUB 按需读取正文而不强制解码全部图片/CSS。
+  archive: ^3.6.1
+  # 正文解析使用该版本的内部 Reader，固定 API 版本以免次版本更新改变旧进度兼容路径。
+  epubx: 4.0.0
+  fast_gbk: ^1.0.0
+  file_picker: ^13.3.3
+  fl_chart: ^1.3.1
+  flutter:
+    sdk: flutter
+  # 使用 SDK 配套的中文组件文案，避免地址栏复制菜单和日期弹窗退回默认英文。
+  flutter_localizations:
+    sdk: flutter
+  flutter_local_notifications: ^23.0.1
+  # 读取设备 IANA 时区供签到按本地钟点重复提醒，避免用固定偏移误算夏令时。
+  flutter_timezone: ^5.1.1
+  flutter_markdown: ^0.7.7+1
+  # EPUB 仅在本地用 DOM 提取正文、段落和实体，不执行脚本或请求远程资源。
+  html: ^0.15.6
+  # 直接声明渲染器已锁定的传递解析库，用同一 Markdown AST 校验图片 ZIP；不升级现有版本。
+  markdown: 7.3.1
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  # 图文段落高度不固定，按段落索引定位用于字符锚点/书签/朗读导航。
+  scrollable_positioned_list: ^0.3.8
+  sqflite: ^2.4.6
+  timezone: ^0.11.2
+  webview_flutter: ^4.14.1
+  # 调用原生视频全屏、文件选择和公开 WebView 实例接口，明列已有传递依赖以稳定平台适配。
+  webview_flutter_android: ^4.14.1
+  # EPUB 包结构按 XML 命名空间解析，明列已有传递依赖，避免 HTML 容错改变 OPF 语义。
+  xml: ^6.6.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  # 内置桌面图标在设置页里的预览图；与安卓图标资源由同一个开发脚本生成，画面保持一致。
+  assets:
+    - assets/launcher/

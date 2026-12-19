@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由开发脚本 make_launcher_icons.py 生成，请勿手改；改图形请改脚本后重新生成。
+     桌面图标「dots_dark」的前景层：画布 108dp，图形收在中央 66dp 安全区内，任何桌面蒙版都不会切到它。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+        <path android:pathData="M26.50,44.25 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+        <path android:pathData="M46.00,44.25 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+        <path android:pathData="M65.50,44.25 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+        <path android:pathData="M26.50,63.75 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+        <path android:pathData="M46.00,63.75 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+        <path android:pathData="M65.50,63.75 a8.00,8.00 0 1,0 16.00,0 a8.00,8.00 0 1,0 -16.00,0" android:fillColor="#A3BDDF" />
+</vector>

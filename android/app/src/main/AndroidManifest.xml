@@ -1,0 +1,222 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 浏览器功能需要联网。debug/profile 源集已有 INTERNET（热重载用），
+         此处为 main（正式包）补上：此前正式包没有任何联网权限，编译能过但一打开网页就会失败，
+         这种漏配只能靠运行验证发现（见 HANDOFF.md 技术结论 3）。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 保留计时器既有两种精确闹钟权限，新闹钟同样读取 AlarmManager 的真实授权；
+         声明权限不代表所有系统都允许精确投递，不降级为不精确闹钟或承诺强停/关机可用。 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+    <!-- 用户主动显示跨应用计时小窗；仅授权后启动 specialUse 前台服务，
+         不把悬浮权限当作后台任意启动服务的豁免，也不申请全局存储权限。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <!-- 闹钟精确投递托管可见媒体响铃；振动与有界唤醒仅占用到最后一个当前响铃项结束。
+         全屏权限由用户授权，未授权仍显示普通通知/响铃，不强行解锁设备。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- 插件恢复既有倒计时，闹钟由有界 Dart worker 重排未来计划；开机不启动计时浮窗或媒体 FGS。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- 用户允许显式 HTTP 浏览，应用声明明文访问能力；浏览器仍默认补 HTTPS、显示 HTTP 风险、拒绝坏证书。 -->
+    <!-- 名称与图标都引用资源：名称只有一处定义；图标指向默认启用的第一套内置图标。 -->
+    <application
+        android:label="@string/app_name"
+        android:name=".MingYpApplication"
+        android:usesCleartextTraffic="true"
+        android:icon="@mipmap/ic_launcher_dots">
+        <!-- 职责：在原生打开连接之前统一启用 SQLite WAL；入口为 sqflite 的应用元数据读取。
+             同进程计时/闹钟多引擎使用独立连接，WAL 让新连接的版本读取不阻塞持有写事务
+             的连接继续提交；不改变任何业务表、记录、权限或后台引擎的计时所有权。 -->
+        <meta-data
+            android:name="com.tekartik.sqflite.wal_enabled"
+            android:value="true"/>
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- 普通主题提供 Flutter 首帧前后统一的窗口背景，保留元数据以免启动阶段闪烁。 -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <!-- 桌面入口不放在主页面本身，而由下面八个 activity-alias 承担：
+                 应用的图标和名称是打包时固定的资源，想切换只能准备多个入口、再逐个启用或停用。
+                 主页面自己不带 LAUNCHER 过滤器，否则无法在换图标时把旧入口藏起来。 -->
+            <!-- 系统分享接收：其他应用分享文字/链接时把本应用列为目标，只接收纯文本。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+        </activity>
+        <!-- 八套内置桌面图标各一个入口，全部指向主页面；名称相同，只有图标不同。
+             清单里只有第一套默认启用，其余由 LauncherIconHost 按用户的选择启用对应的一个、停用其他；
+             只有自定义快捷方式已经固定在桌面时才会全部隐藏，任何时刻桌面上都只留一个入口。
+             资源由开发脚本 make_launcher_icons.py 生成，id 与 Dart 枚举 ToolboxLauncherIcon 一一对应。 -->
+        <activity-alias android:name=".launcher.dots" android:targetActivity=".MainActivity" android:enabled="true" android:exported="true" android:icon="@mipmap/ic_launcher_dots" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.dots_dark" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_dots_dark" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.dots_light" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_dots_light" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.mono" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_mono" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.mono_dark" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_mono_dark" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.ring" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_ring" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.grid" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_grid" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".launcher.lines" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_lines" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- 自定义名称或导入图片时的桌面入口是一个快捷方式，点开后先落到这个透明的跳转页。
+             系统启动快捷方式会清空目标任务，跳转页用自己的临时任务接住，再把主页面的原任务带回前台。
+             自定义模式下内置入口会被隐藏，桌面上只留这一个；隐藏与恢复都由 LauncherIconHost 统一判断。 -->
+        <activity
+            android:name=".LauncherShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.love.mingyp.shortcut"
+            android:theme="@style/LauncherShortcutTheme"/>
+        <!-- 私有文件维护独立进程不加载Flutter业务连接；单任务避免重启门创建两个并发覆盖者。 -->
+        <activity android:name=".BackupMaintenanceActivity"
+            android:exported="false" android:process=":maintenance"
+            android:launchMode="singleTask" android:taskAffinity="com.love.mingyp.maintenance"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
+        <!-- 三件事：自定义快捷方式固定成功后隐藏内置图标；开机和应用被覆盖安装后核对桌面入口，
+             快捷方式若已被删掉就把内置图标放回来——那时应用可能没有任何入口，只能靠系统事件唤醒。
+             不启动任何引擎或服务。 -->
+        <receiver
+            android:name=".LauncherIconReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- 用户可见计时浮窗由前台服务托管；其他应用不能直接调用此服务。
+             主任务被划走时不顺带停止浮窗，关闭动作由用户的小窗/通知操作决定。 -->
+        <service
+            android:name=".TimerOverlayService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated visible countdown and stopwatch overlay with controls"/>
+        </service>
+        <!-- 闹钟媒体服务只由已验证的 exact alarm 启动，BOOT 恢复不会启动该 FGS。
+             保留旧计时服务的 specialUse 类型、通知范围与独立后台引擎。 -->
+        <service
+            android:name=".AlarmRingingService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback"/>
+        <!-- 离线朗读由真实 resumed 主页面明确启动，使用已有媒体 FGS/WAKE_LOCK 权限；
+             独立42001通知、私有service/receiver，不新增全屏权限或锁屏Activity。 -->
+        <service
+            android:name=".EbookSpeechService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback"/>
+        <receiver android:name=".EbookSpeechControlReceiver" android:exported="false"/>
+        <!-- 私有显式组件与不可变 PendingIntent 隔离外部伪造；regular/snooze 身份专属于闹钟。 -->
+        <receiver android:name=".AlarmReceiver" android:exported="false"/>
+        <receiver android:name=".AlarmControlReceiver" android:exported="false"/>
+        <!-- 系统事件只 goAsync 启动 20 秒临时 Dart worker，重新安排未来计划而不补响过去时间。 -->
+        <receiver android:name=".AlarmRecoveryReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- 通知插件需要显式声明调度接收器；每个倒计时使用独立 id，暂停只取消自己。 -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
+            android:exported="false"/>
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- Flutter 自动注册插件的元数据必须保留，独立计时引擎同样依赖注册。 -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- 按各工具需要声明可见 Intent，不授予读取其它应用数据权限，也不申请全部包可见性。 -->
+    <queries>
+        <!-- 系统TTS服务发现只为已安装离线声音查询，不读取全部应用、不接入网络语音依赖。 -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
+        <!-- 签到选择器只列桌面可启动 App；仅查询 MAIN/LAUNCHER，不查询后台组件或执行深链。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+        <!-- 只查询通用 HTTP(s) 浏览器供用户手动外开，不查询全部应用，不执行网页应用深链。 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="http"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>

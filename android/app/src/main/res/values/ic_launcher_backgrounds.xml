@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由开发脚本 make_launcher_icons.py 生成：各内置桌面图标的背景色。 -->
+<resources>
+    <!-- 六点·雾蓝 -->
+    <color name="ic_launcher_dots_bg">#4F6F96</color>
+    <!-- 六点·墨黑 -->
+    <color name="ic_launcher_dots_dark_bg">#1B1F24</color>
+    <!-- 六点·浅底 -->
+    <color name="ic_launcher_dots_light_bg">#F6F7F9</color>
+    <!-- M 字·雾蓝 -->
+    <color name="ic_launcher_mono_bg">#4F6F96</color>
+    <!-- M 字·墨黑 -->
+    <color name="ic_launcher_mono_dark_bg">#1B1F24</color>
+    <!-- 圆环·雾蓝 -->
+    <color name="ic_launcher_ring_bg">#4F6F96</color>
+    <!-- 四格·雾蓝 -->
+    <color name="ic_launcher_grid_bg">#4F6F96</color>
+    <!-- 横线·雾蓝 -->
+    <color name="ic_launcher_lines_bg">#4F6F96</color>
+</resources>

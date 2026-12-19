@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由开发脚本 make_launcher_icons.py 生成，请勿手改；改图形请改脚本后重新生成。
+     桌面图标「mono」的前景层：画布 108dp，图形收在中央 66dp 安全区内，任何桌面蒙版都不会切到它。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+        <path android:pathData="M38.00,70.00 L38.00,39.00 L54.00,58.00 L70.00,39.00 L70.00,70.00" android:strokeWidth="7" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

@@ -1,0 +1,262 @@
+// ─────────────────────────────────────────────────────────────
+// 文件：lib/features/browser/browser_tools_domain.dart
+// 职责：浏览器增强工具的纯设置模型、自定义搜索引擎规则与页面脚本生成，不依赖界面或数据库。
+// 对外入口：CustomSearchEngine、BrowserToolSettings、parseCustomSearchEngine、buildCustomSearchUri、
+//           buildBrowserToolsScript、browserToolsScript。
+// 取舍：脚本在网页自己的 DOM 上做「显示层」修改（隐藏图片、缩放、暗色滤镜、视频倍速），
+//       不拦截或改写网络请求；所有设置缺省为关闭/原样，旧偏好缺失时保持原行为。
+// ─────────────────────────────────────────────────────────────
+
+import 'dart:convert';
+
+// #region 自定义搜索引擎
+/// 用户自定义的一条搜索引擎：显示名称与含 %s 占位符的查询地址模板。
+class CustomSearchEngine {
+  /// 构造：名称与模板由 [parseCustomSearchEngine] 校验后传入，避免保存无效规则。
+  const CustomSearchEngine({required this.name, required this.template});
+
+  /// 搜索引擎显示名称，例如「知乎」。
+  final String name;
+
+  /// 查询地址模板，例如 `https://www.zhihu.com/search?type=content&q=%s`。
+  final String template;
+
+  /// 编码为 JSON 对象，供浏览器设置表保存。
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    'template': template,
+  };
+
+  /// 从保存的 JSON 还原；字段类型或模板不合法时返回 null，由调用方跳过该条。
+  static CustomSearchEngine? fromJson(Object? raw) {
+    // 只有 JSON 对象才可能包含名称与模板字段。
+    if (raw is! Map) return null;
+    final Object? name = raw['name'];
+    final Object? template = raw['template'];
+    // 两个字段都必须是字符串，其他类型视为损坏记录。
+    if (name is! String || template is! String) return null;
+    try { // 名称或模板不合法时丢弃这一条，不影响其他设置项
+      return parseCustomSearchEngine(name, template);
+    } on FormatException {
+      // 损坏的自定义引擎不阻止其他设置读取，直接丢弃这一条。
+      return null;
+    }
+  }
+}
+
+/// 校验并创建自定义搜索引擎；名称 1～20 字，模板必须是含 `%s` 的 HTTP(S) 地址。
+CustomSearchEngine parseCustomSearchEngine(String name, String template) {
+  final String cleanName = name.trim();
+  final String cleanTemplate = template.trim();
+  // 名称为空或过长都不利于在菜单里辨认与显示。
+  if (cleanName.isEmpty || cleanName.length > 20) {
+    throw const FormatException('搜索引擎名称需为 1 至 20 个字符');
+  }
+  // 模板必须带至少一个 %s 占位符，否则无法把关键词放进查询地址。
+  if (!cleanTemplate.contains('%s')) {
+    throw const FormatException('搜索地址模板必须包含 %s 占位符，例如 https://example.com/search?q=%s');
+  }
+  // 用示例关键词试拼一次，确保模板能组成合法的 HTTP(S) 地址。
+  final Uri? probe = Uri.tryParse(cleanTemplate.replaceAll('%s', 'test'));
+  // 解析失败、非 HTTP(S) 或缺少主机名都视为无效模板，拒绝保存。
+  if (probe == null ||
+      !(probe.scheme == 'http' || probe.scheme == 'https') ||
+      !probe.hasAuthority ||
+      probe.host.isEmpty) {
+    throw const FormatException('搜索地址模板必须是有效的 http:// 或 https:// 网址');
+  }
+  // 模板长度限制在 500 字符内，避免把大段文本写进设置表。
+  if (cleanTemplate.length > 500) {
+    throw const FormatException('搜索地址模板过长，最多 500 个字符');
+  }
+  return CustomSearchEngine(name: cleanName, template: cleanTemplate);
+}
+
+/// 用自定义引擎拼出可加载的搜索地址；关键词按 URI 组件编码，模板无效时返回 null。
+Uri? buildCustomSearchUri(CustomSearchEngine engine, String query) {
+  final String encoded = Uri.encodeComponent(query.trim());
+  final Uri? uri = Uri.tryParse(engine.template.replaceAll('%s', encoded));
+  // 只有完整 HTTP(S) 地址才交给 WebView，防止模板被改成其它 scheme。
+  if (uri == null ||
+      !(uri.scheme == 'http' || uri.scheme == 'https') ||
+      !uri.hasAuthority) {
+    return null;
+  }
+  return uri;
+}
+// #endregion
+
+// #region 工具设置模型
+/// 内置可选字号档位（百分比）；页面下拉直接使用。
+const List<int> kBrowserFontSizes = <int>[80, 90, 100, 110, 125, 150, 175, 200];
+
+/// 内置可选视频倍速；页面下拉直接使用。
+const List<double> kBrowserVideoSpeeds = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// 浏览器增强设置：桌面版、无图、字号、强制暗色、视频倍速、搜索引擎选择与自定义引擎。
+class BrowserToolSettings {
+  /// 构造：所有字段都有安全缺省值，旧用户首次打开保持原有浏览行为。
+  const BrowserToolSettings({
+    this.desktopSite = false,
+    this.noImages = false,
+    this.fontSizePercent = 100,
+    this.forceDark = false,
+    this.videoSpeed = 1.0,
+    this.searchEngineKey = 'bing',
+    this.customEngines = const <CustomSearchEngine>[],
+  });
+
+  /// 是否请求桌面版网站（设置桌面 User-Agent）。
+  final bool desktopSite;
+
+  /// 是否无图模式（隐藏图片、视频与画布）。
+  final bool noImages;
+
+  /// 页面缩放百分比，100 表示原样。
+  final int fontSizePercent;
+
+  /// 是否强制暗色（CSS 反色滤镜，图片与视频再反回原色）。
+  final bool forceDark;
+
+  /// 视频播放倍速，1.0 表示原速。
+  final double videoSpeed;
+
+  /// 当前搜索引擎键：内置引擎名，或 `custom:<名称>` 指向自定义引擎。
+  final String searchEngineKey;
+
+  /// 用户自定义搜索引擎列表。
+  final List<CustomSearchEngine> customEngines;
+
+  /// 按设置中的键找到当前使用的自定义引擎；不是自定义或已删除时返回 null。
+  CustomSearchEngine? get activeCustomEngine {
+    // 只有 custom: 前缀的键才对应自定义引擎，其余按键走内置引擎。
+    if (!searchEngineKey.startsWith('custom:')) return null;
+    final String name = searchEngineKey.substring('custom:'.length);
+    // 按名称查找，找不到说明该自定义引擎已被删除，调用方回退内置引擎。
+    for (final CustomSearchEngine engine in customEngines) {
+      // 名称命中即返回该引擎，供地址栏与划词菜单使用。
+      if (engine.name == name) return engine;
+    }
+    return null;
+  }
+
+  /// 序列化为设置表里的 JSON 文本。
+  Map<String, Object?> toJson() => <String, Object?>{
+    'desktopSite': desktopSite,
+    'noImages': noImages,
+    'fontSizePercent': fontSizePercent,
+    'forceDark': forceDark,
+    'videoSpeed': videoSpeed,
+    'searchEngineKey': searchEngineKey,
+    'customEngines': <Map<String, Object?>>[
+      // 逐条序列化自定义引擎，保存名称与带占位符的模板。
+      for (final CustomSearchEngine engine in customEngines) engine.toJson(),
+    ],
+  };
+
+  /// 从设置表读取的 JSON 还原；字段缺失或非法时逐项回退默认值，不抛异常。
+  static BrowserToolSettings fromJson(Object? raw) {
+    // 不是 JSON 对象时整份回退默认设置，避免页面打不开。
+    if (raw is! Map) return const BrowserToolSettings();
+    final Object? desktop = raw['desktopSite'];
+    final Object? noImages = raw['noImages'];
+    final Object? fontSize = raw['fontSizePercent'];
+    final Object? dark = raw['forceDark'];
+    final Object? speed = raw['videoSpeed'];
+    final Object? engineKey = raw['searchEngineKey'];
+    final List<CustomSearchEngine> engines = <CustomSearchEngine>[];
+    final Object? rawEngines = raw['customEngines'];
+    // 只在列表形式下读取自定义引擎，非列表按空清单处理。
+    if (rawEngines is List) {
+      // 逐项校验并收集合法自定义引擎，同名后出现的覆盖前的。
+      for (final Object? item in rawEngines) {
+        final CustomSearchEngine? engine = CustomSearchEngine.fromJson(item);
+        // 非法条目被丢弃，不影响其他有效引擎。
+        if (engine != null) {
+          engines.removeWhere((CustomSearchEngine old) => old.name == engine.name);
+          engines.add(engine);
+        }
+      }
+    }
+    final int size = fontSize is int && kBrowserFontSizes.contains(fontSize)
+        ? fontSize
+        : 100;
+    final double rate = speed is num && speed.isFinite && speed >= 0.25 && speed <= 3
+        ? speed.toDouble()
+        : 1.0;
+    final String key = engineKey is String && engineKey.trim().isNotEmpty
+        ? engineKey.trim()
+        : 'bing';
+    return BrowserToolSettings(
+      desktopSite: desktop == true,
+      noImages: noImages == true,
+      fontSizePercent: size,
+      forceDark: dark == true,
+      videoSpeed: rate,
+      searchEngineKey: key,
+      customEngines: List<CustomSearchEngine>.unmodifiable(engines),
+    );
+  }
+
+  /// 复制并只替换显式给出的字段，其余设置保持不变。
+  BrowserToolSettings copyWith({
+    bool? desktopSite,
+    bool? noImages,
+    int? fontSizePercent,
+    bool? forceDark,
+    double? videoSpeed,
+    String? searchEngineKey,
+    List<CustomSearchEngine>? customEngines,
+  }) => BrowserToolSettings(
+    desktopSite: desktopSite ?? this.desktopSite,
+    noImages: noImages ?? this.noImages,
+    fontSizePercent: fontSizePercent ?? this.fontSizePercent,
+    forceDark: forceDark ?? this.forceDark,
+    videoSpeed: videoSpeed ?? this.videoSpeed,
+    searchEngineKey: searchEngineKey ?? this.searchEngineKey,
+    customEngines: customEngines ?? this.customEngines,
+  );
+}
+// #endregion
+
+// #region 页面注入脚本
+/// 桌面版 User-Agent：使用常见 Android Chrome 桌面版标识，站点据此返回桌面布局。
+///
+/// 只影响设置之后的新请求；WebView 不能可靠地只改 UA 重载当前页，故切换后由页面重新加载。
+const String kDesktopUserAgent =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+
+/// 生成在页面加载完成后注入的增强脚本；不满足条件的开关不产生任何样式。
+///
+/// 脚本可重复执行：自带 `#mingyp-...` 样式元素或标志位，多次注入不会叠加多个节点。
+String buildBrowserToolsScript(BrowserToolSettings settings) {
+  final String percent = jsonEncode(settings.fontSizePercent);
+  final String speed = jsonEncode(settings.videoSpeed);
+  final String darkCss = jsonEncode(
+    'html{filter:invert(1) hue-rotate(180deg) !important;background:#ffffff !important;}'
+    'img,video,picture,canvas,svg,iframe{filter:invert(1) hue-rotate(180deg) !important;}',
+  );
+  final String noImageCss = jsonEncode(
+    'img,picture,svg,video,canvas{display:none !important;}',
+  );
+  final StringBuffer js = StringBuffer()
+    ..writeln('(function(){')
+    ..writeln('try{')
+    ..writeln('var noImages=${settings.noImages ? 'true' : 'false'};')
+    ..writeln('var forceDark=${settings.forceDark ? 'true' : 'false'};')
+    ..writeln('var zoomPercent=$percent;')
+    ..writeln('var speed=$speed;')
+    ..writeln('function setStyle(id, css){var el=document.getElementById(id);if(!el){el=document.createElement("style");el.id=id;(document.head||document.documentElement).appendChild(el);}el.textContent=css;}')
+    ..writeln('function removeStyle(id){var el=document.getElementById(id);if(el&&el.parentNode)el.parentNode.removeChild(el);}')
+    ..writeln('if(noImages){setStyle("mingyp-no-image",$noImageCss);}else{removeStyle("mingyp-no-image");}')
+    ..writeln('if(forceDark){setStyle("mingyp-force-dark",$darkCss);}else{removeStyle("mingyp-force-dark");}')
+    ..writeln('document.documentElement.style.zoom=(zoomPercent===100)?"":(zoomPercent+"%");')
+    ..writeln('window.__mingypSpeedValue=speed;')
+    ..writeln('document.querySelectorAll("video").forEach(function(v){try{v.playbackRate=speed;}catch(e){}});')
+    ..writeln('if(!window.__mingypSpeedBound){window.__mingypSpeedBound=true;document.addEventListener("play",function(ev){var t=ev.target;if(t&&t.tagName==="VIDEO"){try{t.playbackRate=window.__mingypSpeedValue||1;}catch(e){}}},true);}')
+    ..writeln('if(!window.__mingypSelectBound){window.__mingypSelectBound=true;var selTimer=null;document.addEventListener("selectionchange",function(){clearTimeout(selTimer);selTimer=setTimeout(function(){var text="";try{text=String(window.getSelection?window.getSelection():"")||"";}catch(e){}text=text.trim();if(!text||text.length>5000)return;if(window.__mingypLastSelection===text)return;window.__mingypLastSelection=text;if(window.MingYpSelection){window.MingYpSelection.postMessage(text);}},700);});}')
+    ..writeln('}catch(e){}')
+    ..writeln('})();');
+  return js.toString();
+}
+// #endregion
