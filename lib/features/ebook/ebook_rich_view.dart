@@ -44,6 +44,9 @@ typedef EbookAnnotateCallback = void Function(
   bool note,
 );
 
+/// 取词翻译菜单动作；传入选中的真实文字，由阅读页发起翻译请求。
+typedef EbookTranslateCallback = void Function(EbookTextSelection selection);
+
 // #region 一致文字样式与真实选区
 /// 按整章范围切分Span；委托纯helper共用粗斜体规则，TXT背景仍不改变字宽。
 TextSpan buildEbookTextSpan({
@@ -73,6 +76,7 @@ class EbookSelectableText extends StatefulWidget {
     required this.locale,
     required this.onSelection,
     required this.onAnnotate,
+    required this.onTranslate,
     required this.clearRevision,
     this.annotations = const <EbookAnnotation>[],
     this.styles = const <EbookStyleRange>[],
@@ -105,6 +109,9 @@ class EbookSelectableText extends StatefulWidget {
 
   /// 菜单请求添加颜色高亮或备注。
   final EbookAnnotateCallback onAnnotate;
+
+  /// 菜单请求翻译选中文字（取词翻译）。
+  final EbookTranslateCallback onTranslate;
 
   /// 外部显式清选区时改变，重建EditableText而不销毁PageHost。
   final int clearRevision;
@@ -188,6 +195,14 @@ class _EbookSelectableTextState extends State<EbookSelectableText> {
                     widget.onAnnotate(selection, color, false);
                   },
                 ),
+              // 取词翻译：对当前选中的文字发起翻译，成功后由阅读页展示译文。
+              ContextMenuButtonItem(
+                label: '翻译选中文字',
+                onPressed: () {
+                  editable.hideToolbar();
+                  widget.onTranslate(selection);
+                },
+              ),
               ContextMenuButtonItem(
                 label: '添加批注',
                 onPressed: () {
@@ -252,6 +267,7 @@ class EbookRichView extends StatefulWidget {
     required this.clearRevision,
     required this.onSelection,
     required this.onAnnotate,
+    required this.onTranslate,
     required this.onVisibleOffset,
     this.onContentPresented,
     this.openingText,
@@ -315,6 +331,9 @@ class EbookRichView extends StatefulWidget {
 
   /// 保存高亮或备注请求，不在组件内修改数据库。
   final EbookAnnotateCallback onAnnotate;
+
+  /// 取词翻译回调：把选区交给阅读页处理。
+  final EbookTranslateCallback onTranslate;
 
   /// 只报告已接受页或有效程序定位；图片零字符，不报告非法哨兵位置。
   final ValueChanged<int> onVisibleOffset;
@@ -1197,6 +1216,7 @@ class _MixedPagerHostState extends State<_MixedPagerHost> {
                           clearRevision: _view.clearRevision,
                           onSelection: _view.onSelection,
                           onAnnotate: _view.onAnnotate,
+        onTranslate: _view.onTranslate,
                         ),
                       ),
                     ),

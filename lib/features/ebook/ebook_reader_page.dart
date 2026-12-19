@@ -33,6 +33,7 @@ import 'ebook_reading_statistics_page.dart';
 import 'ebook_repository.dart';
 import 'ebook_rich_view.dart';
 import 'ebook_speech_client.dart';
+import 'ebook_word_translate_service.dart';
 import 'ebook_speech_controls.dart';
 
 /// 单书阅读入口；只读最新数据库和全局偏好，不修改手动已读状态。
@@ -96,6 +97,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _navigating = false,
       _manualBusy = false;
   bool _selectionActive = false, _annotationBusy = false;
+  // 取词翻译进行中标记：避免并发弹出多个译文弹窗。
+  bool _translationBusy = false;
   int _clearRevision = 0;
   Future<bool>? _selectionPause;
   EbookSearchHit? _searchHit;
@@ -1314,6 +1317,38 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 取词翻译：对选中的文字请求翻译，并用弹窗展示译文。
+  ///
+  /// 翻译在后台进行，期间不阻塞阅读；失败时保留选区，用户可直接重试。
+  Future<void> _translateSelection(EbookTextSelection selection) async {
+    // 已有翻译进行中时不重复进入，避免并发弹出多个译文弹窗。
+    if (_translationBusy || _book == null) return;
+    // 先清理选中文本：空白或包裹符号不该带进请求。
+    final String text = selection.quote.trim();
+    // 空选区没有可翻译内容。
+    if (text.isEmpty) {
+      _message('请先选中要翻译的单词或短语');
+      return;
+    }
+    _translationBusy = true;
+    try {
+      final String translated = await EbookWordTranslateService.translate(text);
+      // 请求期间页面可能已关闭，此时不再弹窗。
+      if (!mounted) return;
+      await showEbookTranslationResult(
+        context,
+        source: text,
+        translated: translated,
+      );
+    } catch (error) {
+      // 翻译失败只提示原因，保留选区便于重试。
+      if (mounted) _message('翻译失败：$error');
+    } finally {
+      // 无论成败都解锁，避免一次失败让翻译功能整体失效。
+      _translationBusy = false;
+    }
+  }
+
   /// 重新从数据库读取批注列表并刷新界面。
   ///
   /// 失败只说「刷新失败」并强调已保存的操作不受影响，
@@ -2009,6 +2044,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                                       EbookHighlightColor c,
                                       bool n,
                                     ) => unawaited(_annotate(s, c, n)),
+                                    // 取词翻译：把选中文字交给阅读页发起翻译请求。
+                                    onTranslate: (EbookTextSelection s) =>
+                                        unawaited(_translateSelection(s)),
                                     onVisibleOffset: _richVisible,
                                     onContentPresented: (bool value) {
                                       // 回传的「已呈现」只在仍是同一章同一代次时采纳。
@@ -2324,6 +2362,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           onSelection: _selectionChanged,
           onAnnotate: (EbookTextSelection s, EbookHighlightColor c, bool n) =>
               unawaited(_annotate(s, c, n)),
+          // 取词翻译：纯文本书同样提供翻译入口。
+          onTranslate: (EbookTextSelection s) => unawaited(_translateSelection(s)),
         );
       },
     );
