@@ -28,6 +28,8 @@ dependencies:
   flutter_markdown: ^0.7.7+1
   # EPUB 仅在本地用 DOM 提取正文、段落和实体，不执行脚本或请求远程资源。
   html: ^0.15.6
+  # 纯 Dart 农历与黄历计算库（6tail lunar）：离线求宜忌、冲煞、神煞、胎神等，不引入原生代码或权限。
+  lunar: ^1.8.0
   # 直接声明渲染器已锁定的传递解析库，用同一 Markdown AST 校验图片 ZIP；不升级现有版本。
   markdown: 7.3.1
   path: ^1.9.1

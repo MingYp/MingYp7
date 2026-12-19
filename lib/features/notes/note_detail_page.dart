@@ -6,13 +6,9 @@
 //       返回只关闭当前路由，回收站页面仍自行负责恢复/删除和确认。
 // ─────────────────────────────────────────────────────────────
 
-import 'dart:typed_data';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'notes_markdown_view.dart';
-import 'notes_pdf_export.dart';
 
 import 'notes_editor_domain.dart';
 import 'notes_repository.dart';
@@ -135,19 +131,6 @@ class _NoteDetailPageState extends State<NoteDetailPage> {
                   : _exportImage,
               icon: const Icon(Icons.image_outlined),
             ),
-            // 导出 PDF：只导出纯文字正文，交给系统保存器选位置。
-            IconButton(
-              tooltip: '导出 PDF（纯文字）',
-              onPressed:
-                  _loading ||
-                      _savingTask ||
-                      _exporting ||
-                      _error != null ||
-                      note == null
-                  ? null
-                  : _exportPdf,
-              icon: const Icon(Icons.picture_as_pdf_outlined),
-            ),
           ],
         ),
         body: _loading
@@ -193,43 +176,6 @@ class _NoteDetailPageState extends State<NoteDetailPage> {
             .showSnackBar(SnackBar(content: Text('长图入口未打开：$error')));
     } finally {
       // 导出、取消和异常都释放快捷写入锁。
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
-
-  /// 导出 PDF：读取已保存正文生成 PDF 字节，交系统保存器保存；不改原文。
-  Future<void> _exportPdf() async {
-    final Note? note = _note;
-    // 导航、导出与快捷写入互斥，避免两份正文混用。
-    if (_exporting || _savingTask || _loading || note == null) return;
-    setState(() => _exporting = true); // 导出期间锁住快捷写入与重复导出
-    try { // 生成或保存失败只提示原因，不改原文
-      final Uint8List bytes = encodeNotesPdf(note.title, note.content);
-      final String safeName = note.title
-          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
-          .trim();
-      final String fileName = '${safeName.isEmpty ? '笔记' : safeName}.pdf';
-      final Uri? saved = await FilePicker.saveFile(
-        fileName: fileName,
-        bytes: bytes,
-        mimeType: 'application/pdf',
-        dialogTitle: '保存笔记 PDF',
-      );
-      // 用户取消保存不提示失败，只在真正保存后提示成功。
-      if (mounted && saved != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已导出 PDF（纯文字，不含图片）')),
-        );
-      }
-    } catch (error) {
-      // 导出失败不改原文，也不误报为笔记保存失败。
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('导出 PDF 失败：$error')),
-        );
-      }
-    } finally {
-      // 导出、取消与异常都释放导出锁。
       if (mounted) setState(() => _exporting = false);
     }
   }

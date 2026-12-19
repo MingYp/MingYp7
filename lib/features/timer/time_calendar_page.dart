@@ -15,6 +15,7 @@ import 'alarm_controller.dart';
 import 'alarm_domain.dart';
 import 'alarm_repository.dart';
 import '../lunar/lunar_domain.dart';
+import 'huangli_card.dart';
 import 'teaching_week_domain.dart';
 import 'time_calendar_domain.dart';
 import 'timer_prefs.dart';
@@ -505,7 +506,9 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     ],
   );
 
-  // 同时报告空日、读取失败和风险提示，不把系统保存的计划误报成已响铃。
+  /// 构建选中日期详情卡：农历与节日、法定节假日、黄历、当天课程、闹钟计划与读取错误。
+  ///
+  /// 空日、读取失败和权限风险都如实提示，不把已保存的计划误报成已经响铃。
   Widget _buildDay(List<CalendarAlarmPlan> plans) {
     final ThemeData theme = Theme.of(context);
     // 选中日的农历全称 + 节日/节气，读屏与详情都能看到完整说法。
@@ -561,6 +564,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
                   fontWeight: FontWeight.w600,
                 ),
               ),
+            // 选中日的传统黄历：只读展示宜忌、冲煞、值神等，不写提醒也不影响闹钟计划。
+            HuangliCard(date: _selected),
             // 所选日期当天课程：按课程表分组展示节次、课程名与地点；不写表不建提醒。
             const SizedBox(height: 6),
             Text('当天课程', style: theme.textTheme.titleSmall),
