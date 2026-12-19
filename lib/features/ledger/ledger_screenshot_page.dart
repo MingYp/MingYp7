@@ -38,7 +38,10 @@ Future<String?> showLedgerScreenshotEntry(
   }
   // 识别在设备上完成；失败由调用方提示，不打开空表单。
   final OcrResult result = await OcrService.recognize(bytes);
-  final ScreenshotPayment payment = parseScreenshotPayment(result.lines);
+  final ScreenshotPayment payment = parseScreenshotPayment(
+    result.lines,
+    bigLines: result.bigLines,
+  );
   if (!context.mounted) return null;
   // 把识别结果作为草稿带进表单，用户确认后才保存。
   return showLedgerEntryEditor(

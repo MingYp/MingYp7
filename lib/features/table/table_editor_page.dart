@@ -996,8 +996,10 @@ class _TableEditorPageState extends State<TableEditorPage> {
       cell: (int visibleRow, int visibleCol) =>
           _cell(rows[visibleRow], cols[visibleCol]),
       axis: (label, index, row) => _axisLabel(
-        // 显示真实坐标：隐藏行/列后可见下标与真实下标可能不同，复制与删除必须按真实下标。
-        row
+        // 左上角的空角标下标是 -1，没有对应的行或列，只显示空标签。
+        index < 0
+            ? ''
+            : row
             ? '${rows[index] + 1}'
             : String.fromCharCode(65 + cols[index]),
         height: row ? 68 : 48,

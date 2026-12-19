@@ -348,10 +348,19 @@ class MainActivity : FlutterActivity() {
 
     /**
      * 缓存系统分享内容：ACTION_SEND 的 text/… 取 EXTRA_TEXT 文字；image/… 把 EXTRA_STREAM 图片
-     * 复制到缓存目录临时副本（最多 10 MB）并把路径交给 Dart。重复分享覆盖尚未领取的旧内容。
+     * 复制到缓存目录临时副本（最多 10 MB）并把路径交给 Dart；ACTION_PROCESS_TEXT 取系统划词
+     * 菜单传来的选中文字，同样按纯文本处理。重复分享覆盖尚未领取的旧内容。
      */
     private fun cacheSharedTextIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+        // 只接收明确的两种入口：系统分享与划词「处理文字」；其它 action 一律忽略。
+        val action = intent?.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_PROCESS_TEXT) return
+        // 划词菜单的文字在 EXTRA_PROCESS_TEXT 里，与分享文字走同一份缓存结构。
+        if (action == Intent.ACTION_PROCESS_TEXT) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
+            if (!text.isNullOrEmpty()) pendingShare = mapOf("kind" to "text", "text" to text)
+            return
+        }
         val type = intent.type ?: return
         if (type.startsWith("text/")) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()

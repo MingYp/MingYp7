@@ -51,13 +51,31 @@
             <!-- 桌面入口不放在主页面本身，而由下面八个 activity-alias 承担：
                  应用的图标和名称是打包时固定的资源，想切换只能准备多个入口、再逐个启用或停用。
                  主页面自己不带 LAUNCHER 过滤器，否则无法在换图标时把旧入口藏起来。 -->
-        <!-- 系统分享接收：其他应用分享文字/链接时把本应用列为目标，只接收纯文本。 -->
+        <!-- 系统分享接收：其他应用分享文字/链接时把本应用列为目标，只接收纯文本；
+             PROCESS_TEXT 让「MingYp」出现在系统划词菜单里，选中文字同样按纯文本处理。 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
         </activity>
+        <!-- 快捷设置磁贴：下拉快捷设置里出现「MingYp」，点击直接打开应用。
+             BIND_QUICK_SETTINGS_TILE 是系统绑定磁贴的固定要求；exported 为 true 供系统跨进程绑定。 -->
+        <service
+            android:name=".QuickTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_dots"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <!-- 桌面小组件：打卡状态、计时倒计时与快捷新笔记三个入口。
              只读应用写入的显示快照并跳回应用，业务写入仍由应用本体完成；
              exported 为 true 是系统要求：桌面需要跨进程绑定小组件提供者。 -->

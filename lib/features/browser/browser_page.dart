@@ -117,6 +117,8 @@ class _BrowserPageState extends BrowserTabState {
   bool _ready = false;
   bool _initializing = false;
   bool _loading = false;
+  /// 是否正在抓取网页长截图：抓取期间不重复发起。
+  bool _capturing = false;
   int _progress = 0;
   bool _canBack = false;
   bool _canForward = false;
@@ -812,7 +814,10 @@ class _BrowserPageState extends BrowserTabState {
           meaningful && (urlOnlyMove || (!_loading && !_explicitPending));
       // 确认是新的 SPA 访问才换代，避免每次地址变化都当成新页。
       if (spaVisit && !urlOnlyMove) _newVisit(explicit: false);
-      _metadataId++;
+      // 只有地址真的变了、或这是一次历史移动／锚点跳转时，才作废在途的元数据同步。
+      // 地址没变时在途的正是同一网址的同步（多半是「页面加载完成」发起的那次）；
+      // 快速加载的页面里这个核对会比加载完成更晚返回，无条件作废会让加载态永远不结束。
+      if (meaningful || urlOnlyMove || _anchorNavigation) _metadataId++;
       // 历史移动或锚点跳转到这里就算完成，收尾清掉临时标记。
       if (urlOnlyMove || _anchorNavigation) {
         _explicitPending = false;
@@ -2664,15 +2669,19 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _longScreenshot() async {
     // 页面未就绪时没有可抓取的稳定内容。
     if (!_ready || !_hasPage || _loading) return;
+    // 正在抓取时不重复发起。
+    if (_capturing) return;
     final BrowserPlatformBridge? bridge = _platform;
     // 平台桥未连接时无法调用原生抓取。
     if (bridge == null) {
       _showMessage('网页平台桥尚未连接，无法长截图');
       return;
     }
-    // 抓取期间给出等待提示：长页面需要逐段滚动，可能要几秒。
-    _showMessage('正在抓取长截图，请稍候…');
-    try { // 抓取或保存失败只提示原因，网页本身不受影响
+    // 抓取期间不弹「请稍候」提示条：提示条盖在网页上，会被一起拍进长图；
+    // 长页面需要逐段滚动，网页自己滚动就是进度提示。
+    setState(() => _capturing = true);
+    try {
+      // 抓取或保存失败只提示原因，网页本身不受影响。
       final Uint8List png = await bridge.longScreenshot();
       // 抓取期间页面可能已关闭，此时不再弹保存框。
       if (!mounted) return;
@@ -2695,6 +2704,9 @@ class _BrowserPageState extends BrowserTabState {
     } catch (error) {
       // 抓取或保存失败只提示原因，网页本身不受影响。
       if (mounted) _showMessage('网页长截图失败：${_errorText(error)}');
+    } finally {
+      // 无论成败都解除抓取标记，长截图入口恢复可用。
+      if (mounted) setState(() => _capturing = false);
     }
   }
 
