@@ -33,6 +33,7 @@ import 'ebook_reading_statistics_page.dart';
 import 'ebook_repository.dart';
 import 'ebook_rich_view.dart';
 import 'ebook_speech_client.dart';
+import 'ebook_translation_dialog.dart';
 import 'ebook_word_translate_service.dart';
 import 'ebook_speech_controls.dart';
 
