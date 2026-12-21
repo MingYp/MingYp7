@@ -1,9 +1,10 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/main.dart
-// 职责：主应用首帧与既有提醒恢复，以及独立计时/朗读、临时闹钟 worker 的入口。
-// 对外入口：main()、timerServiceMain()、alarmWorkerMain()、ebookSpeechServiceMain()。
+// 职责：主应用首帧与既有提醒恢复，以及独立计时/朗读/音乐悬浮、临时闹钟 worker 的入口。
+// 对外入口：main()、timerServiceMain()、alarmWorkerMain()、ebookSpeechServiceMain()、
+//           musicOverlayMain()。
 // 取舍：普通启动先出首帧，不为恢复计划挡住首页；点击通知的导航连接仍提前建立。
-//       恢复已有提醒不申请权限；三个后台入口不挂工具箱、不复用主页面启动流程。
+//       恢复已有提醒不申请权限；四个后台入口不挂工具箱、不复用主页面启动流程。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
@@ -13,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'app.dart';
 import 'features/checkin/checkin_notifications.dart';
 import 'features/ebook/ebook_speech_service.dart';
+import 'features/music/music_overlay.dart';
 import 'features/timer/alarm_controller.dart';
 import 'features/timer/alarm_worker.dart';
 import 'features/timer/timer_overlay.dart';
@@ -81,4 +83,11 @@ Future<void> alarmWorkerMain() => runAlarmWorker();
 /// 独立长期朗读引擎只安装业务 handler，不 runApp、不订阅主界面、不启动其它工具。
 @pragma('vm:entry-point')
 Future<void> ebookSpeechServiceMain() => runEbookSpeechService();
+// #endregion
+
+// #region 用户主动打开的音乐悬浮引擎入口
+/// 悬浮窗独立引擎只运行迷你播放器/桌面歌词界面，不加载工具箱或媒体库。
+/// AOT 构建靠此入口保留符号，与原生 MusicOverlayService 的字符串一致。
+@pragma('vm:entry-point')
+Future<void> musicOverlayMain() => runMusicOverlay();
 // #endregion

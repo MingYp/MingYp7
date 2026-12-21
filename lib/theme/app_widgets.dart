@@ -72,6 +72,7 @@ IconData appToolIcon(String toolId) => switch (toolId) {
   'ledger' => Icons.account_balance_wallet_outlined,
   'calc' => Icons.calculate_outlined,
   'table' => Icons.table_chart_outlined,
+  'music' => Icons.library_music_outlined,
   _ => Icons.widgets_outlined,
 };
 

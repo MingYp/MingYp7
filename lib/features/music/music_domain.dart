@@ -1,0 +1,299 @@
+// ─────────────────────────────────────────────────────────────
+// 文件：lib/features/music/music_domain.dart
+// 职责：音乐工具的纯数据模型与纯函数——歌曲元数据、播放模式、悬浮样式、
+//       文件名解析与时长格式化；不读写文件、不依赖 Flutter、不访问平台通道。
+// 对外入口：MusicTrack、MusicOverlayStyle、MusicPlayMode、allowedMusicExtensions、
+//           parseTrackFileName、formatMusicDuration、sanitizeMusicFileName。
+// 取舍：播放状态与媒体库持久化分别放在控制器和仓库里，本文件只保留可单测的值对象；
+//       文件名字段只作为缺少标签时的兜底，不把猜测结果写回用户文件。
+// ─────────────────────────────────────────────────────────────
+
+import 'package:path/path.dart' as p;
+
+// #region 导入范围
+/// 允许导入的音频扩展名；与系统文件选择器的过滤条件保持同一份来源。
+///
+/// 这里只列 Android 媒体播放器常见且不需要额外解码库的格式：
+/// mp3、flac、m4a、aac、wav、ogg、opus。选择器之外的文件即使被手动改名，
+/// 导入时仍会再校验一次，避免把图片或文档复制进音乐目录。
+const List<String> allowedMusicExtensions = <String>[
+  'mp3',
+  'flac',
+  'm4a',
+  'aac',
+  'wav',
+  'ogg',
+  'opus',
+];
+
+/// 判断路径或文件名是否在允许导入的音频范围内。
+///
+/// 只比较扩展名，不读取文件头：用户从系统选择器选中的文件本身已由系统
+/// 按 MIME 过滤，这里再挡一次是为了防止旧存档或手工改名的路径混入。
+bool isAllowedMusicFile(String name) {
+  final String extension = p.extension(name).replaceFirst('.', '').toLowerCase();
+  return allowedMusicExtensions.contains(extension);
+}
+// #endregion
+
+// #region 歌曲模型
+/// 一首已导入到应用私有目录的歌曲。
+///
+/// [path] 指向应用自己的副本，不引用系统选择器返回的临时路径；
+/// [lrc] 保存同名歌词文件的正文，悬浮歌词直接读这份文本，不再依赖外部文件。
+/// [id] 为 0 表示尚未写入数据库，插入成功后由仓库回填。
+class MusicTrack {
+  /// 构造一首歌曲；所有文本字段都允许为空，展示时由 getter 统一兜底。
+  const MusicTrack({
+    required this.id,
+    required this.path,
+    required this.title,
+    required this.artist,
+    required this.album,
+    required this.durationMs,
+    required this.coverPath,
+    required this.lrc,
+    required this.addedAt,
+  });
+
+  /// 数据库主键；0 表示还没落库。
+  final int id;
+
+  /// 应用私有目录里的音频文件绝对路径。
+  final String path;
+
+  /// 歌曲名；标签缺失时来自文件名解析。
+  final String title;
+
+  /// 歌手名；标签缺失时可能为空。
+  final String artist;
+
+  /// 专辑名；没有标签时为空。
+  final String album;
+
+  /// 时长毫秒；导入时由原生媒体检索器读取，读不到时为 0。
+  final int durationMs;
+
+  /// 封面图片的私有缓存路径；没有内嵌封面时为 null。
+  final String? coverPath;
+
+  /// 同名 .lrc 歌词正文；没有歌词时为 null。
+  final String? lrc;
+
+  /// 导入时间毫秒，用作播放列表的稳定排序依据。
+  final int addedAt;
+
+  /// 列表主标题：标签和文件名都为空时给出可辨认的占位，而不是空白行。
+  String get displayTitle => title.trim().isEmpty ? '未命名音频' : title.trim();
+
+  /// 歌手展示名：缺少标签时统一显示「未知歌手」，避免不同页面各写一套兜底。
+  String get displayArtist => artist.trim().isEmpty ? '未知歌手' : artist.trim();
+
+  /// 专辑展示名：没有专辑时返回空串，由调用方决定是否拼接分隔点。
+  String get displayAlbum => album.trim();
+
+  /// 列表副标题：有专辑时拼成「歌手 · 专辑」，否则只显示歌手。
+  String get subtitle {
+    final String albumName = displayAlbum;
+    return albumName.isEmpty
+        ? displayArtist
+        : '$displayArtist · $albumName';
+  }
+
+  /// 转为数据库行；不包含 id，插入时由 SQLite 自增。
+  Map<String, Object?> toDbMap() => <String, Object?>{
+    'path': path,
+    'title': title,
+    'artist': artist,
+    'album': album,
+    'duration_ms': durationMs,
+    'cover_path': coverPath,
+    'lrc': lrc,
+    'added_at': addedAt,
+  };
+
+  /// 转为传给原生的播放队列条目；原生只认识播放所需字段，不接触数据库 id。
+  Map<String, Object?> toPlatformMap() => <String, Object?>{
+    'path': path,
+    'title': displayTitle,
+    'artist': displayArtist,
+    'album': displayAlbum,
+    'durationMs': durationMs,
+    'coverPath': coverPath,
+    'lrc': lrc,
+  };
+
+  /// 从数据库行还原；旧库缺列或类型不符时退回安全默认值，不让单行坏数据阻断整个列表。
+  factory MusicTrack.fromDb(Map<String, Object?> row) => MusicTrack(
+    id: (row['id'] as num?)?.toInt() ?? 0,
+    path: row['path'] as String? ?? '',
+    title: row['title'] as String? ?? '',
+    artist: row['artist'] as String? ?? '',
+    album: row['album'] as String? ?? '',
+    durationMs: (row['duration_ms'] as num?)?.toInt() ?? 0,
+    coverPath: row['cover_path'] as String?,
+    lrc: row['lrc'] as String?,
+    addedAt: (row['added_at'] as num?)?.toInt() ?? 0,
+  );
+
+  /// 复制并替换指定字段；仓库插入成功后用它回填数据库 id。
+  MusicTrack copyWith({
+    int? id,
+    String? path,
+    String? title,
+    String? artist,
+    String? album,
+    int? durationMs,
+    String? coverPath,
+    String? lrc,
+    int? addedAt,
+  }) => MusicTrack(
+    id: id ?? this.id,
+    path: path ?? this.path,
+    title: title ?? this.title,
+    artist: artist ?? this.artist,
+    album: album ?? this.album,
+    durationMs: durationMs ?? this.durationMs,
+    coverPath: coverPath ?? this.coverPath,
+    lrc: lrc ?? this.lrc,
+    addedAt: addedAt ?? this.addedAt,
+  );
+}
+// #endregion
+
+// #region 文件名兜底
+/// 从文件名猜测「歌手 - 歌名」；只作为缺少内嵌标签时的兜底。
+///
+/// 常见本地音乐命名是「歌手 - 歌名.mp3」或「歌名 - 歌手.mp3」，
+/// 这里按第一个「 - 」切开并假定左边是歌手。猜错也不会修改文件或数据库里的
+/// 原始标签，用户仍可看到文件本身携带的标题。
+({String title, String artist}) parseTrackFileName(String fileName) {
+  final String base = p.basenameWithoutExtension(fileName).trim();
+  // 空文件名没有可拆分的信息，直接给出空标题让上层使用占位文案。
+  if (base.isEmpty) return (title: '', artist: '');
+  final int separator = base.indexOf(' - ');
+  // 分隔符在开头或结尾时没有同时包含两边，按普通歌名处理。
+  if (separator <= 0 || separator >= base.length - 3) {
+    return (title: base, artist: '');
+  }
+  final String artist = base.substring(0, separator).trim();
+  final String title = base.substring(separator + 3).trim();
+  // 切完后任一侧为空说明只是名字里恰好带分隔符，不做进一步猜测。
+  if (artist.isEmpty || title.isEmpty) return (title: base, artist: '');
+  return (title: title, artist: artist);
+}
+
+/// 清理复制到私有目录时使用的文件名，避免路径分隔符和非法字符。
+///
+/// 只替换文件名本身，不改变扩展名；清理后为空时回退到 audio，
+/// 保证复制目标始终有一个合法名称。
+String sanitizeMusicFileName(String name) {
+  final String base = p.basename(name).trim();
+  final String cleaned = base.replaceAll(
+    RegExp(r'[\\/:*?"<>|\x00-\x1F]'),
+    '_',
+  );
+  // 清理后为空说明原名只有非法字符或空白，用 audio 作为保底文件名。
+  return cleaned.isEmpty ? 'audio' : cleaned;
+}
+// #endregion
+
+// #region 悬浮样式
+/// 桌面悬浮窗的两种展示方式；具体布局由独立悬浮引擎实现。
+enum MusicOverlayStyle {
+  /// 迷你播放器：封面、歌名、歌手和一排播放控制，适合边做别的事边切歌。
+  mini,
+
+  /// 桌面歌词：以当前歌词行为主，附上一行下一句，适合跟唱或看词。
+  lyrics;
+
+  /// 稳定标识，写入本地设置并传给原生悬浮服务。
+  String get id => name;
+
+  /// 设置页与悬浮菜单共用的中文名。
+  String get label => switch (this) {
+    // 迷你播放器只显示紧凑信息与播放控制。
+    MusicOverlayStyle.mini => '迷你播放器',
+    // 桌面歌词以歌词上下文为主。
+    MusicOverlayStyle.lyrics => '桌面歌词',
+  };
+
+  /// 一句话说明，帮助用户在切换前知道会看到什么。
+  String get description => switch (this) {
+    // 说明迷你播放器的内容与拖动方式。
+    MusicOverlayStyle.mini => '封面、歌名与播放控制，可拖动',
+    // 提醒桌面歌词依赖同名 lrc 文件。
+    MusicOverlayStyle.lyrics => '显示当前歌词，需要同名 .lrc 文件',
+  };
+
+  /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。
+  static MusicOverlayStyle fromId(String? id) => switch (id) {
+    // 只有明确传入 lyrics 才启用桌面歌词。
+    'lyrics' => MusicOverlayStyle.lyrics,
+    // 缺失或未知值统一回到迷你播放器。
+    _ => MusicOverlayStyle.mini,
+  };
+}
+// #endregion
+
+// #region 播放模式
+/// 播放顺序；原生服务按这个值决定自动下一首与「下一首」按钮的行为。
+enum MusicPlayMode {
+  /// 顺序播放：播到列表末尾后停止。
+  sequence,
+
+  /// 列表循环：末尾回到第一首，默认模式。
+  repeatAll,
+
+  /// 单曲循环：自动结束时重播当前歌曲；用户手动点下一首仍会切歌。
+  repeatOne,
+
+  /// 随机播放：每次从其它歌曲中随机选择，避免连续重复同一首。
+  shuffle;
+
+  /// 稳定标识，写入本地设置并传给原生播放服务。
+  String get id => name;
+
+  /// 播放控制按钮的提示文字。
+  String get label => switch (this) {
+    // 顺序播放：播完当前列表即停止。
+    MusicPlayMode.sequence => '顺序播放',
+    // 列表循环：末尾回到列表开头。
+    MusicPlayMode.repeatAll => '列表循环',
+    // 单曲循环：自动结束后重播当前歌曲。
+    MusicPlayMode.repeatOne => '单曲循环',
+    // 随机播放：每次从其它歌曲中挑选。
+    MusicPlayMode.shuffle => '随机播放',
+  };
+
+  /// 从存档或原生参数还原；未知值回落到列表循环。
+  static MusicPlayMode fromId(String? id) => switch (id) {
+    // 明确保存为顺序播放时保持顺序模式。
+    'sequence' => MusicPlayMode.sequence,
+    // 明确保存为单曲循环时保持单曲循环。
+    'repeatOne' => MusicPlayMode.repeatOne,
+    // 明确保存为随机播放时启用随机模式。
+    'shuffle' => MusicPlayMode.shuffle,
+    // 缺失或未知值回到默认的列表循环。
+    _ => MusicPlayMode.repeatAll,
+  };
+}
+// #endregion
+
+// #region 时长格式
+/// 把毫秒格式化成播放器常见的「分:秒」或「时:分:秒」。
+///
+/// 负数按 0 处理；不足一秒的部分直接舍去，进度条本身仍保留毫秒精度。
+String formatMusicDuration(int milliseconds) {
+  final int totalSeconds = (milliseconds < 0 ? 0 : milliseconds) ~/ 1000;
+  final int hours = totalSeconds ~/ 3600;
+  final int minutes = (totalSeconds % 3600) ~/ 60;
+  final int seconds = totalSeconds % 60;
+  // 秒和分统一补零到两位，保持「分:秒」固定宽度便于进度显示对齐。
+  String two(int value) => value.toString().padLeft(2, '0');
+  // 超过一小时才显示小时位，普通歌曲保持更短的「分:秒」。
+  if (hours > 0) return '$hours:${two(minutes)}:${two(seconds)}';
+  // 不足一小时只显示「分:秒」，避免多一位 0 占了时间标签宽度。
+  return '$minutes:${two(seconds)}';
+}
+// #endregion

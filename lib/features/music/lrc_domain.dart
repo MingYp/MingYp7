@@ -1,0 +1,132 @@
+// ─────────────────────────────────────────────────────────────
+// 文件：lib/features/music/lrc_domain.dart
+// 职责：解析 LRC 歌词文本并按播放位置查找当前行；纯 Dart、无 IO、无 Flutter 依赖。
+// 对外入口：LrcLine、LrcDocument.parse、LrcDocument.indexAt、LrcDocument.textAt。
+// 取舍：只支持最常见的「[分:秒.毫秒]歌词」和 [offset] 标签；不渲染翻译行、
+//       不执行富文本，也不猜测没有时间标签的纯文本歌词。
+// ─────────────────────────────────────────────────────────────
+
+// #region 歌词行
+/// 一行带时间戳的歌词；同一时间戳可能有多行，由解析顺序保留。
+class LrcLine {
+  /// 构造一行歌词；[timeMs] 已包含文件里的 offset 修正。
+  const LrcLine({required this.timeMs, required this.text});
+
+  /// 该行开始显示的毫秒位置。
+  final int timeMs;
+
+  /// 该行显示的文字，已去掉时间标签和首尾空白。
+  final String text;
+}
+// #endregion
+
+// #region 歌词文档
+/// 一份解析完成的歌词；查找当前行用二分，播放进度每几百毫秒刷新也不会扫全表。
+class LrcDocument {
+  /// 只允许通过 [parse] 构造，保证行列表已经排序且不可变。
+  LrcDocument._(this.lines, this.offsetMs);
+
+  /// 按时间升序排列的歌词行。
+  final List<LrcLine> lines;
+
+  /// 文件里的 [offset] 值，正数表示歌词整体延后出现。
+  final int offsetMs;
+
+  /// 解析 LRC 文本；没有任何带时间标签的歌词时返回 null。
+  ///
+  /// 处理规则：
+  /// - 一行可以有多个时间标签，拆成多条相同文字的歌词；
+  /// - [offset:±毫秒] 单独记录，查询时统一修正；
+  /// - [ti:]、[ar:]、[al:] 等元数据标签没有时间，直接忽略；
+  /// - 空歌词行（只有时间标签、没有文字）跳过，避免悬浮窗出现空白高亮行。
+  static LrcDocument? parse(String? raw) {
+    // 没有歌词文本时直接返回 null，让界面显示「暂无歌词」而不是空文档。
+    if (raw == null || raw.trim().isEmpty) return null;
+    final RegExp tag = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
+    final RegExp offsetTag = RegExp(
+      r'^\[offset:([+-]?\d+)\]$',
+      caseSensitive: false,
+    );
+    final List<LrcLine> parsed = <LrcLine>[];
+    int offset = 0;
+    // 逐行扫描：LRC 是文本格式，不需要完整语法树，逐行正则足够且容错。
+    for (final String rawLine in raw.split(RegExp(r'\r?\n'))) {
+      final String line = rawLine.trim();
+      // 空行没有信息，直接跳过。
+      if (line.isEmpty) continue;
+      final RegExpMatch? offsetMatch = offsetTag.firstMatch(line);
+      // offset 标签会改变整份歌词的时间基准，先记录再继续。
+      if (offsetMatch != null) {
+        offset = int.tryParse(offsetMatch.group(1) ?? '') ?? 0;
+        continue;
+      }
+      final Iterable<RegExpMatch> matches = tag.allMatches(line);
+      // 没有时间标签的行可能是标题或纯文本歌词，当前版本不猜测显示时机。
+      if (matches.isEmpty) continue;
+      final String text = line.replaceAll(tag, '').trim();
+      // 只有时间标签、没有文字的行不生成歌词项。
+      if (text.isEmpty) continue;
+      // 一行多时间戳是 LRC 的合法写法，每个时间点都生成一条。
+      for (final RegExpMatch match in matches) {
+        final int minutes = int.tryParse(match.group(1) ?? '') ?? 0;
+        final int seconds = int.tryParse(match.group(2) ?? '') ?? 0;
+        final String fraction = match.group(3) ?? '';
+        int milliseconds = 0;
+        // 毫秒位可能是 1 到 3 位：1 位按 100ms、2 位按 10ms、3 位按 1ms。
+        if (fraction.isNotEmpty) {
+          final int value = int.tryParse(fraction) ?? 0;
+          milliseconds = switch (fraction.length) {
+            // 1 位小数表示十分之一秒，按百毫秒换算。
+            1 => value * 100,
+            // 2 位小数表示百分之一秒，按十毫秒换算。
+            2 => value * 10,
+            // 3 位小数表示毫秒本身，直接采用。
+            _ => value,
+          };
+        }
+        parsed.add(
+          LrcLine(
+            timeMs: minutes * 60 * 1000 + seconds * 1000 + milliseconds,
+            text: text,
+          ),
+        );
+      }
+    }
+    // 全部行都无效时按「没有歌词」处理，避免空列表让上层误以为有歌词。
+    if (parsed.isEmpty) return null;
+    parsed.sort((LrcLine a, LrcLine b) => a.timeMs.compareTo(b.timeMs));
+    return LrcDocument._(List<LrcLine>.unmodifiable(parsed), offset);
+  }
+
+  /// 返回当前位置对应的歌词行下标；还没到第一行时返回 -1。
+  ///
+  /// 正 offset 表示歌词整体延后，所以查找时从播放位置里减去 offset。
+  int indexAt(int positionMs) {
+    final int target = positionMs - offsetMs;
+    int low = 0;
+    int high = lines.length - 1;
+    int found = -1;
+    // 二分找最后一个 timeMs <= target 的行；目标在首行之前时 found 保持 -1。
+    while (low <= high) {
+      final int middle = (low + high) >> 1;
+      // 中间行已经开始或等于目标位置，记录候选并把左边界继续右移。
+      if (lines[middle].timeMs <= target) {
+        found = middle;
+        low = middle + 1;
+      } else {
+        // 中间行还没到显示时间，把右边界左移寻找更早的行。
+        high = middle - 1;
+      }
+    }
+    return found;
+  }
+
+  /// 返回当前位置应显示的歌词文字；没有到达第一行时返回 null。
+  String? textAt(int positionMs) {
+    final int index = indexAt(positionMs);
+    // 还没到第一行时没有可显示的歌词。
+    if (index < 0 || index >= lines.length) return null;
+    return lines[index].text;
+  }
+}
+// #endregion

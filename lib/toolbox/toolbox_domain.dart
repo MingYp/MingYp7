@@ -23,8 +23,8 @@ class ToolboxTool {
   final String description;
 }
 
-/// 八个平级入口：原有六个保持原始顺序，新增的计算与表格排在末尾，
-/// 这样旧存档里的既有排序不受影响，归一化时只会往尾部补齐这两项。
+/// 九个平级入口：原有六个保持原始顺序，新增的计算、表格与音乐排在末尾，
+/// 这样旧存档里的既有排序不受影响，归一化时只会往尾部补齐新增项。
 /// 旧通知及悬浮返回仍使用 /timer。
 const List<ToolboxTool> toolboxTools = <ToolboxTool>[
   ToolboxTool('notes', '笔记', '记录文字与图片'),
@@ -40,6 +40,8 @@ const List<ToolboxTool> toolboxTools = <ToolboxTool>[
   ToolboxTool('calc', '计算', '计算器、房贷、税率与换算'),
   // 表格：自由表格与课程表共用一套单元格模型，数据存在自己的 table.db。
   ToolboxTool('table', '表格', '课程表与自建表格'),
+  // 音乐：本地音频导入、后台播放与可拖动悬浮窗；媒体库存在自己的 music.db。
+  ToolboxTool('music', '音乐', '本地音乐与悬浮播放'),
 ];
 
 /// 根导航只记录已知工具入口，通知打开阅读器也归到阅读而不读书内容。

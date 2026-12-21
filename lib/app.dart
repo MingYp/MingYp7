@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/app.dart
-// 职责：工具箱中文组件文案、明暗主题切换/壳设置、最近入口及计时/闹钟/朗读通知导航，
+// 职责：工具箱中文组件文案、明暗主题切换/壳设置、最近入口及计时/闹钟/朗读/音乐导航，
 //       并在读出设置后让桌面图标入口与设置一致。
 // 取舍：朗读通知只在系统允许的正常解锁后打开阅读器，不开启锁屏展示或后台声音。
 //       配色与组件外观统一由 theme/app_theme.dart 定义，这里只按外观设置选用明暗哪一套。
@@ -19,6 +19,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'features/ebook/ebook_reader_page.dart';
 import 'features/ebook/ebook_speech_client.dart';
+import 'features/music/music_controller.dart';
+import 'features/music/music_page.dart';
 import 'features/timer/alarm_controller.dart';
 import 'features/timer/alarm_platform.dart';
 import 'features/timer/alarm_ringing_page.dart';
@@ -83,6 +85,9 @@ class _MingYpAppState extends State<MingYpApp> {
     TimerClient.instance.onOpenTimer = _openTimer;
     AlarmController.instance.onOpenAlarm = _openAlarm;
     EbookSpeechClient.instance.onOpenBook = _openBook;
+    MusicController.instance.onOpenMusic = _openMusic;
+    // 应用启动后异步接上音乐宿主并读媒体库；失败只会在音乐页显示，不阻断启动。
+    unawaited(MusicController.instance.initialize());
     unawaited(
       AlarmController.instance.attach().catchError((Object error) {
         // 先收通知与锁屏响铃名单，不能等首帧后的数据库恢复才交付打开请求。
@@ -257,6 +262,22 @@ class _MingYpAppState extends State<MingYpApp> {
     }
   }
 
+  /// 音乐悬浮窗或媒体通知点击的导航回调：直接打开音乐页。
+  ///
+  /// 已经在音乐页时不再压栈，避免连续点悬浮窗叠出多个音乐页。
+  void _openMusic() {
+    // 根组件未挂载或导航器未就绪时忽略，由下一次点击再触发。
+    if (!mounted || _navigator.currentState == null) return;
+    // 已经在音乐页说明用户就在目标页，无需重复打开。
+    if (_routes.currentName == '/tool/music') return;
+    _navigator.currentState!.push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/tool/music'),
+        builder: (_) => const MusicPage(),
+      ),
+    );
+  }
+
   // 语音通知只导航到同一 bookId 路由；已有本书阅读器时不再叠加第二页。
   void _openBook(int bookId) => unawaited(_openBookAfterUnlock(bookId));
 
@@ -307,6 +328,7 @@ class _MingYpAppState extends State<MingYpApp> {
     EbookSpeechClient.instance.onOpenBook = null;
     AlarmController.instance.onOpenAlarm = null;
     TimerClient.instance.onOpenTimer = null;
+    MusicController.instance.onOpenMusic = null;
     _routes.onToolOpened = null;
     _settings.removeListener(_onAppearanceChanged);
     _settings.dispose();

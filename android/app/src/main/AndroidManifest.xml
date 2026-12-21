@@ -187,6 +187,24 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback"/>
+        <!-- 本地音乐播放：由主界面用户点歌启动，离开页面后由 mediaPlayback 前台服务
+             与 MediaSession 通知/锁屏控制继续播放；划走主任务不停止音乐。 -->
+        <service
+            android:name=".MusicPlaybackService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaPlayback"/>
+        <!-- 音乐桌面悬浮窗：用户授权悬浮权限后启动的 specialUse 前台服务，
+             独立 Flutter 引擎挂到系统悬浮层；关闭小窗只停此服务，不停止音乐播放。 -->
+        <service
+            android:name=".MusicOverlayService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-initiated floating music player/lyrics overlay with playback controls"/>
+        </service>
         <!-- 离线朗读由真实 resumed 主页面明确启动，使用已有媒体 FGS/WAKE_LOCK 权限；
              独立42001通知、私有service/receiver，不新增全屏权限或锁屏Activity。 -->
         <service

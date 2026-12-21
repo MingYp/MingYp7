@@ -1,0 +1,965 @@
+// ─────────────────────────────────────────────────────────────
+// 文件：lib/features/music/music_page.dart
+// 职责：音乐工具主页面：导入本地音频、展示正在播放卡片、切换播放模式与悬浮样式、
+//       管理播放列表与删除歌曲；所有播放状态来自 MusicController 单例。
+// 对外入口：MusicPage。
+// 取舍：页面只读控制器并转发操作，不直接调用通道或数据库；离开页面后播放与通知
+//       由原生前台服务继续，回到页面时通过 attach 取回最新快照。
+//       进度条拖动时用本地草稿值，不每帧发 seek，松手才提交一次位置。
+// ─────────────────────────────────────────────────────────────
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../../theme/app_widgets.dart';
+import 'lrc_domain.dart';
+import 'music_controller.dart';
+import 'music_domain.dart';
+
+// #region 菜单动作与模式图标
+/// 标题栏溢出菜单的动作；只做低频操作，避免占满标题栏。
+enum _MusicMenuAction { toggleOverlay, stop }
+
+/// 列表项溢出菜单的动作。
+enum _TrackMenuAction { play, delete }
+
+/// 播放模式对应的图标；顺序与枚举值一一对应，界面上与文字提示一起出现。
+IconData _playModeIcon(MusicPlayMode mode) => switch (mode) {
+  // 顺序播放用数字列表图标，表示按列表顺序播完即停。
+  MusicPlayMode.sequence => Icons.format_list_numbered,
+  // 列表循环用循环箭头，表示末尾回到开头。
+  MusicPlayMode.repeatAll => Icons.repeat,
+  // 单曲循环用带数字 1 的循环箭头，和列表循环区分开。
+  MusicPlayMode.repeatOne => Icons.repeat_one,
+  // 随机播放用交叉箭头，表示每次从其它歌曲中挑选。
+  MusicPlayMode.shuffle => Icons.shuffle,
+};
+
+/// 悬浮样式对应的图标；设置片和悬浮按钮共用。
+IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
+  // 迷你播放器用画中画图标，强调小窗形态。
+  MusicOverlayStyle.mini => Icons.picture_in_picture_alt_outlined,
+  // 桌面歌词用歌词图标，强调以歌词为主。
+  MusicOverlayStyle.lyrics => Icons.lyrics_outlined,
+};
+// #endregion
+
+// #region 音乐页
+/// 音乐工具主页面；持有进度条拖动草稿和歌词解析缓存，其余状态都在控制器里。
+class MusicPage extends StatefulWidget {
+  /// 构造音乐页；通常不需要传参，控制器与控制器的连接由全局单例维护。
+  const MusicPage({super.key});
+
+  /// 创建页面状态；草稿值与歌词缓存活在下面那个 State 里。
+  @override
+  State<MusicPage> createState() => _MusicPageState();
+}
+
+/// 音乐页状态：只在拖动进度条时 setState，播放刷新由控制器通知驱动。
+class _MusicPageState extends State<MusicPage> {
+  /// 共享控制器；应用级单例，页面销毁不销毁它。
+  final MusicController _controller = MusicController.instance;
+
+  /// 进度条拖动中的草稿毫秒；松手提交 seek 后清回 null。
+  double? _dragMs;
+
+  /// 最近解析的歌词原文，避免每 250ms 重建都重新解析 LRC。
+  String? _lrcSource;
+
+  /// 与 [_lrcSource] 对应的解析结果；没有歌词时为 null。
+  LrcDocument? _lrcDocument;
+
+  /// 页面挂载时确保控制器已读库并连接原生；重复调用由控制器忽略。
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_controller.initialize());
+  }
+
+  /// 按当前歌曲缓存并解析歌词；歌曲没换时直接复用上次结果。
+  LrcDocument? _lyricsFor(MusicTrack? track) {
+    final String? source = track?.lrc;
+    // 歌曲歌词没变时直接返回缓存，避免高频刷新反复解析。
+    if (source == _lrcSource) return _lrcDocument;
+    _lrcSource = source;
+    _lrcDocument = LrcDocument.parse(source);
+    return _lrcDocument;
+  }
+
+  /// 打开系统文件选择器并批量导入音频，结束后用 SnackBar 汇总结果。
+  Future<void> _importMusic() async {
+    final MusicImportResult result = await _controller.importFiles();
+    // 页面已销毁或用户取消选择时不提示。
+    if (!mounted || result.canceled) return;
+    // 有失败时在提示里带上首条原因和失败数量；全部成功只报导入数量。
+    final String message = result.failures.isEmpty
+        ? '已导入 ${result.imported} 首歌曲'
+        : '已导入 ${result.imported} 首，${result.failures.length} 首失败：${result.failures.first}';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 显示或关闭悬浮窗；未播放歌曲时先提示选歌，避免挂出一个空悬浮窗。
+  Future<void> _toggleOverlay() async {
+    // 已显示时直接关闭，关闭小窗不会停止音乐。
+    if (_controller.overlayVisible) {
+      await _controller.hideOverlay();
+      return;
+    }
+    // 没有当前歌曲时退出，引导用户先在列表里点一首。
+    if (_controller.currentPath == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('先在播放列表里点一首歌，再打开悬浮窗')));
+      return;
+    }
+    // 授权缺失等错误由控制器写入 error，页面顶部错误条会显示指引。
+    await _controller.showOverlay();
+  }
+
+  /// 删除歌曲前确认；删除的是私有副本，不会动用户原始文件。
+  Future<void> _confirmDelete(MusicTrack track) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('删除歌曲'),
+        content: Text(
+          '从媒体库移除「${track.displayTitle}」？\n'
+          '应用私有目录里的音频副本会一起删除，你原来选的文件不受影响。',
+        ),
+        actions: <Widget>[
+          // 取消时不改数据库与文件。
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          // 确认后交给控制器停止当前播放（如果需要）并删除记录。
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    // 用户取消或弹窗被系统关闭时不做删除。
+    if (confirmed != true) return;
+    await _controller.deleteTrack(track);
+  }
+
+  /// 处理标题栏菜单动作。
+  void _onMenuAction(_MusicMenuAction action) {
+    switch (action) {
+      // 菜单里的悬浮按钮与卡片按钮走同一条流程。
+      case _MusicMenuAction.toggleOverlay:
+        unawaited(_toggleOverlay());
+      // 停止会结束前台服务并移除媒体通知，列表仍保留。
+      case _MusicMenuAction.stop:
+        unawaited(_controller.stop());
+    }
+  }
+
+  /// 页面主体：加载中显示进度，空库显示引导，有歌曲时显示播放卡片与列表。
+  Widget _buildBody(BuildContext context, MusicController controller) {
+    // 首次读库还没完成时只显示进度圈，避免先闪一下空状态。
+    if (controller.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    // 忙碌时顶部显示细进度条，下面的内容保持可见可滚动。
+    final Widget content;
+    // 空库时显示导入引导，已有歌曲时显示播放卡片与播放列表。
+    if (controller.tracks.isEmpty) {
+      content = _EmptyLibrary(onImport: _importMusic);
+    } else {
+      // 有歌曲时构建可滚动列表，当前歌曲卡片固定在列表顶部。
+      content = ListView(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 32),
+        children: <Widget>[
+          _NowPlayingCard(
+            controller: controller,
+            dragMs: _dragMs,
+            // 拖动时只更新本地草稿，松手前不向原生发 seek，避免频繁跳转。
+            onDragChanged: (double value) => setState(() => _dragMs = value),
+            onDragEnd: (double value) {
+              // 先清掉草稿再发 seek，避免松手后位置闪回旧值。
+              setState(() => _dragMs = null);
+              unawaited(controller.seek(value.round()));
+            },
+            lyrics: _lyricsFor(controller.currentTrack),
+            onToggleOverlay: _toggleOverlay,
+          ),
+          // 错误条只在有错误时出现，可以点右侧关闭。
+          if (controller.error != null) ...<Widget>[
+            const SizedBox(height: 8),
+            _ErrorBanner(
+              message: controller.error!,
+              onDismiss: controller.clearError,
+            ),
+          ],
+          const SizedBox(height: 12),
+          _OverlayPanel(
+            controller: controller,
+            onToggleOverlay: _toggleOverlay,
+          ),
+          const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: AppSectionTitle('播放列表（${controller.tracks.length}）'),
+                ),
+                // 列表标题旁保留导入入口，长列表滚到底时也不用回顶部。
+                TextButton.icon(
+                  onPressed: controller.busy ? null : _importMusic,
+                  icon: const Icon(Icons.playlist_add, size: 20),
+                  label: const Text('导入'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          // 按下标逐首渲染，点击时把同一份列表下标交给控制器播放。
+          for (int index = 0; index < controller.tracks.length; index++)
+            _TrackTile(
+              track: controller.tracks[index],
+              controller: controller,
+              onPlay: () => unawaited(controller.playIndex(index)),
+              onDelete: () => _confirmDelete(controller.tracks[index]),
+            ),
+        ],
+      );
+    }
+    return Column(
+      children: <Widget>[
+        // 导入/删除进行中显示细进度条，不遮挡页面内容。
+        if (controller.busy) const LinearProgressIndicator(minHeight: 2),
+        Expanded(child: content),
+      ],
+    );
+  }
+
+  /// 页面结构：标题栏导入按钮 + 溢出菜单 + 主体。
+  @override
+  Widget build(BuildContext context) {
+    final MusicController controller = _controller;
+    // 控制器任意状态变化都会重建页面，播放进度由控制器定时通知驱动。
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (BuildContext context, Widget? child) => Scaffold(
+        appBar: AppBar(
+          title: const Text('音乐'),
+          actions: <Widget>[
+            // 导入按钮是主操作，直接放在标题栏，忙碌时禁用防重复弹选择器。
+            IconButton(
+              tooltip: '导入本地音乐',
+              onPressed: controller.busy ? null : _importMusic,
+              icon: const Icon(Icons.playlist_add),
+            ),
+            PopupMenuButton<_MusicMenuAction>(
+              tooltip: '更多播放操作',
+              onSelected: _onMenuAction,
+              itemBuilder: (_) => <PopupMenuEntry<_MusicMenuAction>>[
+                PopupMenuItem<_MusicMenuAction>(
+                  value: _MusicMenuAction.toggleOverlay,
+                  child: ListTile(
+                    leading: Icon(
+                      controller.overlayVisible
+                          ? Icons.close
+                          : Icons.picture_in_picture_alt_outlined,
+                    ),
+                    title: Text(controller.overlayVisible ? '关闭悬浮窗' : '显示悬浮窗'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                  ),
+                ),
+                PopupMenuItem<_MusicMenuAction>(
+                  value: _MusicMenuAction.stop,
+                  enabled: controller.currentPath != null,
+                  child: const ListTile(
+                    leading: Icon(Icons.stop_circle_outlined),
+                    title: Text('停止播放'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        body: _buildBody(context, controller),
+      ),
+    );
+  }
+}
+// #endregion
+
+// #region 正在播放卡片
+/// 顶部正在播放卡片：封面、标题、歌手、当前歌词、进度条与播放控制。
+class _NowPlayingCard extends StatelessWidget {
+  /// 构造播放卡片；拖动草稿由页面状态持有并在此提交。
+  const _NowPlayingCard({
+    required this.controller,
+    required this.dragMs,
+    required this.onDragChanged,
+    required this.onDragEnd,
+    required this.lyrics,
+    required this.onToggleOverlay,
+  });
+
+  /// 共享音乐控制器。
+  final MusicController controller;
+
+  /// 拖动中的草稿值；没有拖动时为 null。
+  final double? dragMs;
+
+  /// 拖动进度条时回调新的草稿值。
+  final ValueChanged<double> onDragChanged;
+
+  /// 松手时回调最终草稿值，用于提交 seek。
+  final ValueChanged<double> onDragEnd;
+
+  /// 预先解析好的歌词文档；没有歌词时为 null。
+  final LrcDocument? lyrics;
+
+  /// 打开或关闭悬浮窗。
+  final Future<void> Function() onToggleOverlay;
+
+  /// 播放卡片布局；没有当前歌曲时显示引导而不是空白控制条。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final MusicTrack? track = controller.currentTrack;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            if (track == null)
+              // 还没选歌时显示引导文案和图标。
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      Icons.queue_music,
+                      size: 36,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '还没有正在播放的歌曲',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '点下方任意一首开始播放，也可以先导入本地音频。',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              // 有当前歌曲时显示封面与文字信息。
+              _buildTrackHeader(theme, track),
+            // 有当前歌曲时才显示进度条与控制按钮，未选歌时只显示引导。
+            if (track != null) ...<Widget>[
+              const SizedBox(height: 12),
+              _buildProgress(context, theme),
+              const SizedBox(height: 4),
+              _buildControls(theme),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 歌曲信息行：封面 + 标题/歌手 + 当前歌词行（最多两行）。
+  Widget _buildTrackHeader(ThemeData theme, MusicTrack track) {
+    final ColorScheme colors = theme.colorScheme;
+    final String? lyricLine = lyrics?.textAt(controller.positionMs);
+    final bool highlighting = controller.playing;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _MusicCover(
+          coverPath: track.coverPath,
+          size: 76,
+          showPlaying: highlighting,
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                track.displayTitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                track.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              // 有歌词时在这里显示当前句，桌面歌词窗口里会显示完整上下文。
+              Text(
+                lyricLine ?? (track.lrc == null ? '暂无歌词' : '前奏…'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: lyricLine == null ? colors.outline : colors.primary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 进度条与两端时间；未知时长时禁用拖动并显示 0:00。
+  Widget _buildProgress(BuildContext context, ThemeData theme) {
+    final ColorScheme colors = theme.colorScheme;
+    final int total = controller.durationMs;
+    // 拖动中优先使用本地草稿值，让进度显示跟随手指而不等原生回调。
+    final int position = (dragMs ?? controller.positionMs.toDouble())
+        .round()
+        .clamp(0, total > 0 ? total : (1 << 30))
+        .toInt();
+    final double maxValue = total > 0 ? total.toDouble() : 1.0;
+    final double value = (dragMs ?? controller.positionMs.toDouble())
+        .clamp(0, total > 0 ? total.toDouble() : 1.0)
+        .toDouble();
+    final bool canSeek = controller.prepared && total > 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+          ),
+          child: Slider(
+            value: value,
+            max: maxValue,
+            // 准备完成前禁用拖动，但保持可见以显示缓冲进度为零。
+            onChanged: canSeek ? onDragChanged : null,
+            onChangeEnd: canSeek ? onDragEnd : null,
+            activeColor: colors.primary,
+            inactiveColor: colors.surfaceContainerHighest,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                formatMusicDuration(position),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              Text(
+                formatMusicDuration(total),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 播放控制行：模式、上一首、播放/暂停、下一首、悬浮窗。
+  Widget _buildControls(ThemeData theme) {
+    final ColorScheme colors = theme.colorScheme;
+    final bool playing = controller.playing;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: <Widget>[
+        // 播放模式用弹出菜单直接选，不在按钮里循环点击猜当前模式。
+        PopupMenuButton<MusicPlayMode>(
+          tooltip: '播放模式：${controller.playMode.label}',
+          icon: Icon(_playModeIcon(controller.playMode)),
+          onSelected: (MusicPlayMode mode) =>
+              unawaited(controller.setPlayMode(mode)),
+          itemBuilder: (_) => <PopupMenuEntry<MusicPlayMode>>[
+            // 列出全部模式，当前模式右侧打勾由下面判断控制。
+            for (final MusicPlayMode mode in MusicPlayMode.values)
+              PopupMenuItem<MusicPlayMode>(
+                value: mode,
+                child: Row(
+                  children: <Widget>[
+                    Icon(_playModeIcon(mode), size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(mode.label)),
+                    // 当前模式右侧显示勾选，和首页布局菜单保持一致。
+                    if (mode == controller.playMode)
+                      Icon(Icons.check, size: 18, color: colors.primary),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        IconButton(
+          tooltip: '上一首',
+          onPressed: controller.currentPath == null
+              ? null
+              : () => unawaited(controller.previous()),
+          icon: const Icon(Icons.skip_previous),
+        ),
+        // 主播放按钮是实心圆，字号和点击面积都比两侧大。
+        IconButton.filled(
+          tooltip: playing ? '暂停' : '播放',
+          iconSize: 32,
+          onPressed: () => unawaited(controller.toggle()),
+          icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+        ),
+        IconButton(
+          tooltip: '下一首',
+          onPressed: controller.currentPath == null
+              ? null
+              : () => unawaited(controller.next()),
+          icon: const Icon(Icons.skip_next),
+        ),
+        IconButton(
+          tooltip: controller.overlayVisible ? '关闭悬浮窗' : '显示悬浮窗',
+          onPressed: () => unawaited(onToggleOverlay()),
+          icon: Icon(
+            controller.overlayVisible
+                ? Icons.picture_in_picture_alt
+                : _overlayStyleIcon(controller.overlayStyle),
+            color: controller.overlayVisible ? colors.primary : null,
+          ),
+        ),
+      ],
+    );
+  }
+}
+// #endregion
+
+// #region 悬浮窗设置卡片
+/// 悬浮窗设置卡片：二选一切换样式、显示/关闭按钮与当前状态说明。
+class _OverlayPanel extends StatelessWidget {
+  /// 构造悬浮设置卡片；控制器提供当前样式与显隐状态。
+  const _OverlayPanel({
+    required this.controller,
+    required this.onToggleOverlay,
+  });
+
+  /// 共享音乐控制器。
+  final MusicController controller;
+
+  /// 显示或关闭悬浮窗；未选歌时的提示由页面统一处理。
+  final Future<void> Function() onToggleOverlay;
+
+  /// 卡片布局：标题、说明、样式选择片、显隐按钮和状态提示。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final MusicOverlayStyle selected = controller.overlayStyle;
+    final bool visible = controller.overlayVisible;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(child: AppSectionTitle('桌面悬浮窗')),
+                // 已显示时用主色小圆点标出，一眼能确认状态。
+                if (visible)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.circle, size: 8, color: colors.primary),
+                      const SizedBox(width: 5),
+                      Text(
+                        '已显示',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '选择悬浮窗样式；样式可随时切换，显示后可拖动顶部把手移动。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 10),
+            // 两种悬浮样式用 ChoiceChip 直接呈现，切换后会立即保存并通知原生。
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                // 遍历全部悬浮样式生成可选项，图标与文案取自同一个枚举。
+                for (final MusicOverlayStyle style
+                    in MusicOverlayStyle.values)
+                  ChoiceChip(
+                    avatar: Icon(_overlayStyleIcon(style), size: 18),
+                    label: Text(style.label),
+                    selected: selected == style,
+                    // 已选中的样式不重复提交；切换后若悬浮窗在显示会立即生效。
+                    onSelected: (_) {
+                      // 只有点击了不同样式才保存并通知原生，避免重复请求。
+                      if (style != selected) {
+                        unawaited(controller.setOverlayStyle(style));
+                      }
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              selected.description,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.tonalIcon(
+                onPressed: () => unawaited(onToggleOverlay()),
+                icon: Icon(
+                  visible ? Icons.close : Icons.open_in_new,
+                  size: 18,
+                ),
+                label: Text(visible ? '关闭悬浮窗' : '显示悬浮窗'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '首次使用需要允许「显示在其他应用上层」；桌面歌词需要与音频同名的 .lrc 文件。关闭悬浮窗不会停止音乐。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+// #endregion
+
+// #region 播放列表项
+/// 单首歌曲所在行：封面、标题、歌手/专辑/时长、溢出菜单。
+class _TrackTile extends StatelessWidget {
+  /// 构造列表项；下标用于播放，菜单可删除。
+  const _TrackTile({
+    required this.track,
+    required this.controller,
+    required this.onPlay,
+    required this.onDelete,
+  });
+
+  /// 歌曲数据。
+  final MusicTrack track;
+
+  /// 共享控制器，用于读取当前播放歌曲与忙碌状态。
+  final MusicController controller;
+
+  /// 点整行或菜单「播放」时执行。
+  final VoidCallback onPlay;
+
+  /// 菜单「删除」时执行，确认流程由页面负责。
+  final VoidCallback onDelete;
+
+  /// 列表项布局；当前歌曲高亮，正在播放时封面叠加跳动图标。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final bool selected = controller.currentPath == track.path;
+    // 时长未知时只显示歌手与专辑，避免把 0:00 当作真实时长。
+    final String duration = track.durationMs > 0
+        ? ' · ${formatMusicDuration(track.durationMs)}'
+        : '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        // 点整行播放；忙碌中禁用，防止导入列表变化时触发旧下标。
+        onTap: controller.busy ? null : onPlay,
+        leading: _MusicCover(
+          coverPath: track.coverPath,
+          size: 48,
+          showPlaying: selected && controller.playing,
+          highlighted: selected,
+        ),
+        title: Text(
+          track.displayTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? colors.primary : colors.onSurface,
+          ),
+        ),
+        subtitle: Text(
+          '${track.subtitle}$duration',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        trailing: PopupMenuButton<_TrackMenuAction>(
+          tooltip: '歌曲操作',
+          onSelected: (_TrackMenuAction action) {
+            switch (action) {
+              // 菜单播放与点整行效果相同。
+              case _TrackMenuAction.play:
+                onPlay();
+              // 删除会先弹确认框。
+              case _TrackMenuAction.delete:
+                onDelete();
+            }
+          },
+          itemBuilder: (_) => <PopupMenuEntry<_TrackMenuAction>>[
+            const PopupMenuItem<_TrackMenuAction>(
+              value: _TrackMenuAction.play,
+              child: ListTile(
+                leading: Icon(Icons.play_arrow),
+                title: Text('播放'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+              ),
+            ),
+            const PopupMenuItem<_TrackMenuAction>(
+              value: _TrackMenuAction.delete,
+              child: ListTile(
+                leading: Icon(Icons.delete_outline),
+                title: Text('删除'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+// #endregion
+
+// #region 共用展示件
+/// 专辑封面块：有内嵌封面时显示缓存图片，否则显示主题色渐变与音符占位。
+class _MusicCover extends StatelessWidget {
+  /// 构造封面；[size] 同时决定圆角与图标大小。
+  const _MusicCover({
+    required this.coverPath,
+    required this.size,
+    this.showPlaying = false,
+    this.highlighted = false,
+  });
+
+  /// 原生导出的封面缓存路径；没有封面时为 null。
+  final String? coverPath;
+
+  /// 封面边长逻辑像素。
+  final double size;
+
+  /// 是否在封面上叠加「正在播放」图标。
+  final bool showPlaying;
+
+  /// 是否为当前歌曲；只影响边框颜色。
+  final bool highlighted;
+
+  /// 封面布局：占位与真实图片共用同一裁剪区域，避免加载失败时破坏行高。
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    // 没有封面时用主题色渐变与音符占位，保持列表行高和圆角一致。
+    final Widget fallback = Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[colors.primaryContainer, colors.secondaryContainer],
+        ),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.music_note,
+        size: size * 0.5,
+        color: colors.onPrimaryContainer,
+      ),
+    );
+    final String? path = coverPath;
+    // 只有路径非空时才尝试读图；读图失败由 errorBuilder 落回占位块。
+    final Widget image = path == null
+        ? fallback
+        : Image.file(
+            File(path),
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder:
+                (BuildContext context, Object error, StackTrace? stack) =>
+                    fallback,
+          );
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.22),
+        border: highlighted
+            ? Border.all(color: colors.primary, width: 1.5)
+            : null,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.22 - 1.5),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            image,
+            // 正在播放时叠一层半透明遮罩和跳动图标，当前歌曲一眼可见。
+            if (showPlaying)
+              Container(
+                color: Colors.black45,
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.graphic_eq,
+                  color: Colors.white,
+                  size: size * 0.45,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 空媒体库引导：说明导入范围与歌词规则，并提供主要导入按钮。
+class _EmptyLibrary extends StatelessWidget {
+  /// 构造空状态；点击按钮打开文件选择器。
+  const _EmptyLibrary({required this.onImport});
+
+  /// 导入入口。
+  final Future<void> Function() onImport;
+
+  /// 空状态布局：图标、标题、说明和导入按钮居中排列。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              Icons.library_music_outlined,
+              size: 56,
+              color: colors.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Text('还没有本地音乐', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              '从手机里选择音频文件导入，应用会保存一份私有副本。\n'
+              '支持 mp3、flac、m4a、aac、wav、ogg、opus。\n'
+              '音频旁边的同名 .lrc 歌词会一起保存，用于桌面歌词。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => unawaited(onImport()),
+              icon: const Icon(Icons.playlist_add),
+              label: const Text('导入本地音乐'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 错误提示条：浅红底、错误图标、文字和关闭按钮。
+class _ErrorBanner extends StatelessWidget {
+  /// 构造错误条；[onDismiss] 由控制器清空错误。
+  const _ErrorBanner({required this.message, required this.onDismiss});
+
+  /// 可读错误内容。
+  final String message;
+
+  /// 关闭按钮回调。
+  final VoidCallback onDismiss;
+
+  /// 错误条布局。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.errorContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.error_outline, size: 20, color: colors.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onErrorContainer,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭提示',
+            onPressed: onDismiss,
+            icon: Icon(Icons.close, size: 18, color: colors.onErrorContainer),
+          ),
+        ],
+      ),
+    );
+  }
+}
+// #endregion

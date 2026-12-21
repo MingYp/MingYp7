@@ -572,5 +572,10 @@ const Map<String, _ToolTintSpec> _toolTints = <String, _ToolTintSpec>{
     AppToolTint(Color(0xFFF0E6F7), Color(0xFF7B4A9E)),
     AppToolTint(Color(0xFF2E1F36), Color(0xFFCDA9E0)),
   ),
+  // 音乐：品红，和记账的玫红错开，偏粉紫一些便于首页并排辨认
+  'music': _ToolTintSpec(
+    AppToolTint(Color(0xFFF8E4F1), Color(0xFFA23E7C)),
+    AppToolTint(Color(0xFF371F30), Color(0xFFE7A6CE)),
+  ),
 };
 // #endregion

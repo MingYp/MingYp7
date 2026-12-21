@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：八个平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）、
+// 职责：九个平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）、
 //       最近使用快捷区与壳设置入口。
 // 对外入口：HomePage，由 app.dart 注入壳层 ToolboxController。
 // 取舍：首页只负责导航；今日面板挂载后才经各模块公开仓库读摘要，不直接访问业务库；
@@ -24,6 +24,7 @@ import '../features/calc/calc_page.dart';
 import '../features/checkin/checkin_page.dart';
 import '../features/ebook/ebook_page.dart';
 import '../features/ledger/ledger_page.dart';
+import '../features/music/music_page.dart';
 import '../features/notes/notes_page.dart';
 import '../features/table/table_page.dart';
 import '../features/timer/timer_page.dart';
@@ -67,6 +68,8 @@ final Map<String, _FeatureEntry> _features = <String, _FeatureEntry>{
   // 计算与表格都是新增的平级工具：各自独立页面、独立存储，首页只做分发。
   'calc': _FeatureEntry((_) => const CalcPage()),
   'table': _FeatureEntry((_) => const TablePage()),
+  // 音乐同样独立存储；播放服务在离开页面后仍由原生前台服务继续。
+  'music': _FeatureEntry((_) => const MusicPage()),
 };
 
 // 三种布局各配一个图标：标题栏按钮显示当前布局，菜单里三项用同一套图标，便于互相对应。
@@ -302,7 +305,7 @@ class HomePage extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '八个工具，资料各自保存。',
+                              '九个工具，资料各自保存。',
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),

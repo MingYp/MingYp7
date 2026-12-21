@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
 
     // 保存本 Activity 的通道，清理时只注销自己，不能影响独立后台引擎。
     private var timerUiChannel: MethodChannel? = null
+    // 音乐主界面通道：生命周期跟随主 Activity，播放服务与悬浮窗不随它销毁。
+    private var musicUiChannel: MethodChannel? = null
     // 朗读通道独立 owner，detach 只拆自己的 UI，不终止已有后台声音或改闹钟窗口。
     private var ebookSpeechUiChannel: MethodChannel? = null
     // 系统分享接收通道：其他应用分享纯文本后转交 Dart 新建笔记。
@@ -92,6 +94,10 @@ class MainActivity : FlutterActivity() {
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TimerHost.UI_CHANNEL)
         timerUiChannel = channel
         TimerHost.registerUi(this, channel)
+        // 音乐界面通道只连接当前主窗口，离开页面后由原生播放服务保管播放与通知。
+        val musicChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MusicHost.UI_CHANNEL)
+        musicUiChannel = musicChannel
+        MusicHost.registerUi(this, musicChannel)
         // 只连接主 UI 平台转发，不创建朗读引擎、申请权限或初始化其它后台工具。
         val speechChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EbookSpeechHost.UI_CHANNEL)
         ebookSpeechUiChannel = speechChannel
@@ -129,6 +135,9 @@ class MainActivity : FlutterActivity() {
         // Flutter 主引擎销毁前撤销本页监听，后台计时与悬浮窗口不跟随主页面销毁。
         timerUiChannel?.let { TimerHost.unregisterUi(this, it) }
         timerUiChannel = null
+        // 主引擎销毁只解除音乐 UI 关联，正在播放的前台服务与悬浮窗继续运行。
+        musicUiChannel?.let { MusicHost.unregisterUi(this, it) }
+        musicUiChannel = null
         ebookSpeechUiChannel?.let { EbookSpeechHost.unregisterUi(this, it) }
         ebookSpeechUiChannel = null
         shareUiChannel?.setMethodCallHandler(null)
@@ -141,6 +150,8 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // 先缓存再让 Flutter 初始化，防止入口意图比 Dart 安装监听更早到达。
         cacheOpenTimerIntent(intent)
+        // 音乐通知/悬浮窗打开应用时先缓存导航意图，等 Dart attach 后再交付。
+        cacheOpenMusicIntent(intent)
         // 小组件点击的冷启动意图：同样先缓存，等 Dart 领取。
         homeWidgetPlugin?.onNewIntent(intent)
         cacheOpenAlarmIntent(intent)
@@ -156,11 +167,15 @@ class MainActivity : FlutterActivity() {
         // 小组件点击：识别出动作后交给 Dart 决定打开哪个页面。
         homeWidgetPlugin?.onNewIntent(intent)
         cacheOpenTimerIntent(intent)
+        // 已有任务栈收到音乐通知点击时也缓存并立即尝试导航到音乐页。
+        cacheOpenMusicIntent(intent)
         cacheOpenAlarmIntent(intent)
         cacheOpenEbookIntent(intent)
         cacheSharedTextIntent(intent)
         super.onNewIntent(intent)
         TimerHost.deliverOpenTimerIfAttached()
+        // 等主界面通道挂上后再交付音乐导航，避免冷启动时找不到 Dart 监听。
+        MusicHost.deliverOpenMusicIfAttached()
         AlarmHost.deliverOpenAlarmIfAttached()
         EbookSpeechHost.deliverOpenBookIfAttached()
         deliverPendingSharedText()
@@ -171,6 +186,9 @@ class MainActivity : FlutterActivity() {
         // 只有真正 resumed 的主页面能发起系统权限页或新的前台悬浮服务。
         TimerHost.setResumedActivity(this, true)
         TimerHost.deliverOpenTimerIfAttached()
+        // 音乐悬浮授权与前台服务只允许真实 resumed 的主窗口发起或交付导航。
+        MusicHost.setResumedActivity(this, true)
+        MusicHost.deliverOpenMusicIfAttached()
         // 仅主窗口 resumed 才允许用户按钮打开系统权限页；恢复原始待处理事件不复活旧声音。
         AlarmHost.setActivity(this, true)
         AlarmHost.deliverOpenAlarmIfAttached()
@@ -185,15 +203,22 @@ class MainActivity : FlutterActivity() {
         EbookSpeechHost.setResumedActivity(this, false)
         AlarmHost.setActivity(this, false)
         TimerHost.setResumedActivity(this, false)
+        // 主页面离开前台后不再允许音乐借用 resumed 资格发起系统授权页。
+        MusicHost.setResumedActivity(this, false)
         super.onPause()
     }
 
     override fun onDestroy() {
         // Activity 销毁只解除 UI 关联，TimerHost 的 applicationContext 引擎继续存在。
         TimerHost.setResumedActivity(this, false)
+        // 音乐只解除当前 Activity 的 UI 引用，播放服务与悬浮窗继续运行。
+        MusicHost.setResumedActivity(this, false)
+        MusicHost.removeActivity(this)
         AlarmHost.removeActivity(this)
         timerUiChannel?.let { TimerHost.unregisterUi(this, it) }
         timerUiChannel = null
+        musicUiChannel?.let { MusicHost.unregisterUi(this, it) }
+        musicUiChannel = null
         EbookSpeechHost.removeActivity(this)
         ebookSpeechUiChannel?.let { EbookSpeechHost.unregisterUi(this, it) }
         ebookSpeechUiChannel = null
@@ -343,6 +368,16 @@ class MainActivity : FlutterActivity() {
             TimerHost.cacheOpenTimerRequest()
             // 意图已转存到宿主，移除一次性标记，避免 Activity 重建重复打开计时器。
             intent.removeExtra(TimerHost.EXTRA_OPEN_TIMER)
+        }
+    }
+
+    /** 缓存「打开音乐页」启动标记；从音乐通知或悬浮窗回到应用时导航到音乐页。 */
+    private fun cacheOpenMusicIntent(intent: Intent?) {
+        // 只有携带音乐打开标记的意图才转存，其它启动保持原有导航行为。
+        if (intent?.getBooleanExtra(MusicHost.EXTRA_OPEN_MUSIC, false) == true) {
+            MusicHost.cacheOpenMusicRequest()
+            // 意图已转存到宿主，移除一次性标记，避免 Activity 重建重复打开音乐页。
+            intent.removeExtra(MusicHost.EXTRA_OPEN_MUSIC)
         }
     }
 
