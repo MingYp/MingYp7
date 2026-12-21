@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_page.dart
-// 职责：音乐工具主页面：导入本地音频、展示正在播放卡片、切换播放模式与悬浮样式、
+// 职责：音乐工具主页面：导入本地音频与歌词、展示正在播放卡片、切换播放模式与悬浮样式、
 //       管理播放列表与删除歌曲；所有播放状态来自 MusicController 单例。
 // 对外入口：MusicPage。
 // 取舍：页面只读控制器并转发操作，不直接调用通道或数据库；离开页面后播放与通知
@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_widgets.dart';
 import 'lrc_domain.dart';
+import 'lyrics_timing_page.dart';
 import 'music_controller.dart';
 import 'music_domain.dart';
 
@@ -23,7 +24,7 @@ import 'music_domain.dart';
 enum _MusicMenuAction { toggleOverlay, stop }
 
 /// 列表项溢出菜单的动作。
-enum _TrackMenuAction { play, delete }
+enum _TrackMenuAction { play, importLyrics, editTiming, delete }
 
 /// 播放模式对应的图标；顺序与枚举值一一对应，界面上与文字提示一起出现。
 IconData _playModeIcon(MusicPlayMode mode) => switch (mode) {
@@ -149,6 +150,31 @@ class _MusicPageState extends State<MusicPage> {
     await _controller.deleteTrack(track);
   }
 
+  /// 让用户为指定歌曲选择一个歌词文件（.lrc/.txt/.qrc）；成功后就地刷新歌词显示。
+  Future<void> _importLyrics(MusicTrack track) async {
+    final bool saved = await _controller.importLyrics(track);
+    // 页面已销毁或导入失败时不再弹提示；失败原因由控制器顶部错误条展示。
+    if (!mounted || !saved) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已为「${track.displayTitle}」导入歌词')),
+    );
+  }
+
+  /// 打开歌词时间校准页；返回 true 时用 SnackBar 告诉用户校准已保存。
+  Future<void> _openLyricsTiming(MusicTrack track) async {
+    final bool? saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        settings: const RouteSettings(name: '/tool/music/lyrics-timing'),
+        builder: (_) => LyricsTimingPage(track: track),
+      ),
+    );
+    // 页面已销毁或用户没有保存时不再提示。
+    if (!mounted || saved != true) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('歌词时间校准已保存')),
+    );
+  }
+
   /// 处理标题栏菜单动作。
   void _onMenuAction(_MusicMenuAction action) {
     switch (action) {
@@ -167,6 +193,8 @@ class _MusicPageState extends State<MusicPage> {
     if (controller.loading) {
       return const Center(child: CircularProgressIndicator());
     }
+    // 当前歌曲对象缓存一次，播放卡片、歌词预览与校准入口共用同一首，避免重复查列表。
+    final MusicTrack? currentTrack = controller.currentTrack;
     // 忙碌时顶部显示细进度条，下面的内容保持可见可滚动。
     final Widget content;
     // 空库时显示导入引导，已有歌曲时显示播放卡片与播放列表。
@@ -187,9 +215,17 @@ class _MusicPageState extends State<MusicPage> {
               setState(() => _dragMs = null);
               unawaited(controller.seek(value.round()));
             },
-            lyrics: _lyricsFor(controller.currentTrack),
+            lyrics: _lyricsFor(currentTrack),
             onToggleOverlay: _toggleOverlay,
           ),
+          // 当前歌曲有歌词时显示预览：纯文本静态展示全文，并可进入逐句时间校准。
+          if (currentTrack?.lrc != null) ...<Widget>[
+            const SizedBox(height: 8),
+            _LyricsPanel(
+              track: currentTrack!,
+              onEditTiming: () => _openLyricsTiming(currentTrack),
+            ),
+          ],
           // 错误条只在有错误时出现，可以点右侧关闭。
           if (controller.error != null) ...<Widget>[
             const SizedBox(height: 8),
@@ -227,6 +263,9 @@ class _MusicPageState extends State<MusicPage> {
               track: controller.tracks[index],
               controller: controller,
               onPlay: () => unawaited(controller.playIndex(index)),
+              onImportLyrics: () => _importLyrics(controller.tracks[index]),
+              onEditLyricsTiming: () =>
+                  _openLyricsTiming(controller.tracks[index]),
               onDelete: () => _confirmDelete(controller.tracks[index]),
             ),
         ],
@@ -394,6 +433,12 @@ class _NowPlayingCard extends StatelessWidget {
     final ColorScheme colors = theme.colorScheme;
     final String? lyricLine = lyrics?.textAt(controller.positionMs);
     final bool highlighting = controller.playing;
+    // 有时间轴时还没到第一句显示前奏；只有纯文本时如实提示未校准，而不是假装在前奏。
+    final String lyricPreview =
+        lyricLine ??
+        (track.lrc == null
+            ? '暂无歌词'
+            : (lyrics != null ? '前奏…' : '纯文本歌词（未校准时间）'));
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -425,9 +470,9 @@ class _NowPlayingCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              // 有歌词时在这里显示当前句，桌面歌词窗口里会显示完整上下文。
+              // 有时间轴时显示当前句；纯文本显示状态提示，全文在下方歌词卡片里查看。
               Text(
-                lyricLine ?? (track.lrc == null ? '暂无歌词' : '前奏…'),
+                lyricPreview,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
@@ -566,6 +611,79 @@ class _NowPlayingCard extends StatelessWidget {
 }
 // #endregion
 
+// #region 歌词预览
+/// 当前歌曲的歌词卡片：静态显示全文，并提供打开逐句时间校准页的入口。
+class _LyricsPanel extends StatelessWidget {
+  /// 构造歌词卡片；[track] 提供歌词正文，[onEditTiming] 打开校准页。
+  const _LyricsPanel({required this.track, required this.onEditTiming});
+
+  /// 当前歌曲数据，歌词来自其 `lrc` 字段。
+  final MusicTrack track;
+
+  /// 点击「校准时间 / 调整时间」时执行。
+  final VoidCallback onEditTiming;
+
+  /// 歌词卡片布局：状态说明、校准按钮和可滚动的歌词全文。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final LrcDocument? timed = LrcDocument.parse(track.lrc);
+    // 有时间轴时按文档行展示；没有时间轴时按纯文本行展示，二者都能在这里读到全文。
+    final List<String> lines = timed == null
+        ? plainLyricLines(track.lrc)
+        : timed.lines
+              .map((LrcLine line) => line.text)
+              .toList(growable: false);
+    final String preview = lines.isEmpty ? '没有可显示的歌词行' : lines.join('\n');
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Expanded(child: AppSectionTitle('歌词')),
+                // 只有存在歌词时才显示此卡片，按钮文案区分「首次校准」与「继续调整」。
+                TextButton.icon(
+                  onPressed: onEditTiming,
+                  icon: const Icon(Icons.tune, size: 18),
+                  label: Text(timed == null ? '校准时间' : '调整时间'),
+                ),
+              ],
+            ),
+            Text(
+              timed == null
+                  ? '纯文本歌词（未校准时间）：不随播放高亮；可点「校准时间」逐句对齐。'
+                  : '已校准时间轴 · ${timed.lines.length} 句',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: timed == null ? colors.tertiary : colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            // 用限高滚动区展示全文，长歌词不会把播放控制挤出屏幕。
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 170),
+              child: SingleChildScrollView(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    preview,
+                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+// #endregion
+
 // #region 悬浮窗设置卡片
 /// 悬浮窗设置卡片：二选一切换样式、显示/关闭按钮与当前状态说明。
 class _OverlayPanel extends StatelessWidget {
@@ -666,7 +784,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；桌面歌词需要与音频同名的 .lrc 文件。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；桌面歌词请在歌曲菜单导入 .lrc / .txt / .qrc 歌词。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -680,13 +798,15 @@ class _OverlayPanel extends StatelessWidget {
 // #endregion
 
 // #region 播放列表项
-/// 单首歌曲所在行：封面、标题、歌手/专辑/时长、溢出菜单。
+/// 单首歌曲所在行：封面、标题、歌手/专辑/时长、溢出菜单（播放、歌词导入与校准、删除）。
 class _TrackTile extends StatelessWidget {
-  /// 构造列表项；下标用于播放，菜单可删除。
+  /// 构造列表项；下标用于播放，菜单可导入/校准歌词或删除。
   const _TrackTile({
     required this.track,
     required this.controller,
     required this.onPlay,
+    required this.onImportLyrics,
+    required this.onEditLyricsTiming,
     required this.onDelete,
   });
 
@@ -698,6 +818,12 @@ class _TrackTile extends StatelessWidget {
 
   /// 点整行或菜单「播放」时执行。
   final VoidCallback onPlay;
+
+  /// 菜单「导入歌词 / 更换歌词」时执行，文件选择与保存由控制器负责。
+  final VoidCallback onImportLyrics;
+
+  /// 菜单「校准歌词时间」时执行，打开逐句时间校准页。
+  final VoidCallback onEditLyricsTiming;
 
   /// 菜单「删除」时执行，确认流程由页面负责。
   final VoidCallback onDelete;
@@ -748,6 +874,12 @@ class _TrackTile extends StatelessWidget {
               // 菜单播放与点整行效果相同。
               case _TrackMenuAction.play:
                 onPlay();
+              // 导入歌词让用户显式选择 .lrc，成功后页面会刷新当前歌词。
+              case _TrackMenuAction.importLyrics:
+                onImportLyrics();
+              // 校准时间进入独立编辑页，可逐句填写或取当前播放进度。
+              case _TrackMenuAction.editTiming:
+                onEditLyricsTiming();
               // 删除会先弹确认框。
               case _TrackMenuAction.delete:
                 onDelete();
@@ -763,6 +895,27 @@ class _TrackTile extends StatelessWidget {
                 dense: true,
               ),
             ),
+            PopupMenuItem<_TrackMenuAction>(
+              value: _TrackMenuAction.importLyrics,
+              child: ListTile(
+                leading: const Icon(Icons.lyrics_outlined),
+                // 已有歌词时改叫「更换歌词」，用户能一眼看出会覆盖旧歌词。
+                title: Text(track.lrc == null ? '导入歌词' : '更换歌词'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+              ),
+            ),
+            // 已有歌词时才显示校准入口；纯文本歌词可在这里逐句对齐时间。
+            if (track.lrc != null)
+              const PopupMenuItem<_TrackMenuAction>(
+                value: _TrackMenuAction.editTiming,
+                child: ListTile(
+                  leading: Icon(Icons.tune),
+                  title: Text('校准歌词时间'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                ),
+              ),
             const PopupMenuItem<_TrackMenuAction>(
               value: _TrackMenuAction.delete,
               child: ListTile(
@@ -899,7 +1052,7 @@ class _EmptyLibrary extends StatelessWidget {
             Text(
               '从手机里选择音频文件导入，应用会保存一份私有副本。\n'
               '支持 mp3、flac、m4a、aac、wav、ogg、opus。\n'
-              '音频旁边的同名 .lrc 歌词会一起保存，用于桌面歌词。',
+              '导入后在歌曲菜单里点「导入歌词」选择 .lrc / .txt / .qrc 歌词，纯文本可再手动校准时间。',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,

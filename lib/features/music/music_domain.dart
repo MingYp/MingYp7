@@ -40,7 +40,7 @@ bool isAllowedMusicFile(String name) {
 /// 一首已导入到应用私有目录的歌曲。
 ///
 /// [path] 指向应用自己的副本，不引用系统选择器返回的临时路径；
-/// [lrc] 保存同名歌词文件的正文，悬浮歌词直接读这份文本，不再依赖外部文件。
+/// [lrc] 保存用户显式导入的歌词正文，悬浮歌词直接读这份文本，不再依赖外部文件。
 /// [id] 为 0 表示尚未写入数据库，插入成功后由仓库回填。
 class MusicTrack {
   /// 构造一首歌曲；所有文本字段都允许为空，展示时由 getter 统一兜底。
@@ -77,7 +77,7 @@ class MusicTrack {
   /// 封面图片的私有缓存路径；没有内嵌封面时为 null。
   final String? coverPath;
 
-  /// 同名 .lrc 歌词正文；没有歌词时为 null。
+  /// 用户导入的 .lrc 歌词正文；没有歌词时为 null。
   final String? lrc;
 
   /// 导入时间毫秒，用作播放列表的稳定排序依据。
@@ -222,8 +222,8 @@ enum MusicOverlayStyle {
   String get description => switch (this) {
     // 说明迷你播放器的内容与拖动方式。
     MusicOverlayStyle.mini => '封面、歌名与播放控制，可拖动',
-    // 提醒桌面歌词依赖同名 lrc 文件。
-    MusicOverlayStyle.lyrics => '显示当前歌词，需要同名 .lrc 文件',
+    // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
+    MusicOverlayStyle.lyrics => '显示当前歌词，可在歌曲菜单导入 .lrc/.txt/.qrc',
   };
 
   /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。

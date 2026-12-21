@@ -367,10 +367,24 @@ internal object MusicHost {
 
     /** 接收播放服务快照：缓存最近一份并推给主界面与已就绪的悬浮窗。 */
     fun onPlaybackState(snapshot: Map<String, Any?>) {
-        lastState = snapshot
+        // 高频进度快照不带 track；缓存时补回当前歌曲，新挂载的悬浮窗靠它恢复标题与歌词。
+        lastState = withRetainedTrack(snapshot)
+        // 两端已连接的界面仍收原始精简快照，避免每次进度刷新重复传整段歌词正文。
         // 两个界面各自独立，某一端未连接或未就绪时跳过，不等待对方。
         ui?.takeIf { it.attached }?.let { sendState(it.channel, snapshot) }
         overlay?.takeIf { it.ready }?.let { sendState(it.channel, snapshot) }
+    }
+
+    /** 给缺少 track 的进度快照补回上一份歌曲信息，供新挂载界面恢复标题与歌词。 */
+    private fun withRetainedTrack(snapshot: Map<String, Any?>): Map<String, Any?> {
+        // 快照自带 track（也包括停止时的显式 null）时直接采用权威值，不补旧数据。
+        if (snapshot.containsKey("track")) return snapshot
+        val previous = lastState ?: return snapshot
+        // 只有队列下标一致才复用上一份歌曲；切换下标后不能把旧歌词贴给新歌。
+        if (previous["index"] != snapshot["index"]) return snapshot
+        val track = previous["track"] ?: return snapshot
+        // 生成只用于缓存的副本，不改变待发送快照，避免高频重复传整段歌词。
+        return snapshot + ("track" to track)
     }
 
     /** 处理解析快照时发出的可读错误。 */

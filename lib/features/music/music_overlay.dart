@@ -96,9 +96,10 @@ class MusicOverlayController extends ChangeNotifier {
   /// 最近一条错误提示；显示在悬浮窗顶部一行。
   String? _error;
 
-  /// 最近解析的歌词原文与结果，避免高频重建重复解析。
+  /// 最近解析的歌词原文、时间轴结果与纯文本全文，避免高频重建重复解析。
   String? _lrcSource;
   LrcDocument? _lrcDocument;
+  String? _plainText;
 
   /// 当前是否正在播放。
   bool get playing => _state?['playing'] == true;
@@ -144,7 +145,7 @@ class MusicOverlayController extends ChangeNotifier {
     return raw;
   }
 
-  /// 当前歌词文档；没有歌词时为 null。
+  /// 当前歌词文档；有时间轴时返回解析结果，纯文本歌词或没有歌词时为 null。
   LrcDocument? get lyrics {
     final Object? raw = _track?['lrc'];
     // 只有非空字符串才是可用歌词，其它类型统一视为没有歌词。
@@ -153,7 +154,21 @@ class MusicOverlayController extends ChangeNotifier {
     if (source == _lrcSource) return _lrcDocument;
     _lrcSource = source;
     _lrcDocument = LrcDocument.parse(source);
+    // 没有时间轴的歌词拆成纯文本全文并缓存，迷你歌词与桌面歌词都从这里取。
+    _plainText = _lrcDocument == null && source != null
+        ? plainLyricLines(source).join('\n')
+        : null;
     return _lrcDocument;
+  }
+
+  /// 当前歌曲的纯文本（未校准时间轴）歌词全文；已有时间轴或没有歌词时为 null。
+  String? get plainLyricsText {
+    // 先触发 lyrics getter 刷新纯文本缓存，已有时间轴时不再走静态歌词分支。
+    final LrcDocument? document = lyrics;
+    if (document != null) return null;
+    final String? text = _plainText;
+    // 只含元数据或空白的纯文本没有可显示行，视为没有纯文本歌词。
+    return text == null || text.isEmpty ? null : text;
   }
 
   /// 当前应高亮的歌词行；还没到第一行时为 null。
@@ -548,11 +563,14 @@ class _MiniOverlay extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          // 有歌词时显示当前句，没有歌词时显示「暂无歌词」，前奏阶段显示省略号。
+                          // 有时间轴显示当前句；纯文本显示首句，未校准时也能看到歌词内容。
                           Text(
                             controller.currentLyric ??
                                 (controller.lyrics == null
-                                    ? '暂无歌词'
+                                    ? (controller.plainLyricsText
+                                              ?.split('\n')
+                                              .first ??
+                                          '暂无歌词')
                                     : '前奏…'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -636,6 +654,7 @@ class _LyricsOverlay extends StatelessWidget {
     final String? current = controller.currentLyric;
     final String? next = controller.nextLyric;
     final bool hasLyrics = controller.lyrics != null;
+    final String? plainLyrics = controller.plainLyricsText;
     // 顶部放歌曲信息与关闭按钮，中间突出当前歌词，底部保留播放控制与进度。
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 8, 10),
@@ -687,41 +706,57 @@ class _LyricsOverlay extends StatelessWidget {
             ],
           ),
           Expanded(
-            // 当前歌词最多两行居中显示；没有歌词时提示需要同名 .lrc 文件。
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    current ??
-                        (hasLyrics ? '…' : '暂无歌词（需要同名 .lrc）'),
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: hasLyrics ? Colors.white : Colors.white54,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
+            // 纯文本歌词没有时间轴，静态显示全文；有时间轴才显示当前句和下一句。
+            child: plainLyrics != null
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
                     ),
-                  ),
-                  // 下一句只在有歌词时显示，帮助跟唱时提前看词。
-                  if (next != null) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Text(
-                      next,
-                      maxLines: 1,
+                    child: Text(
+                      plainLyrics,
                       textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Colors.white38,
-                        fontSize: 11,
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.4,
                       ),
                     ),
-                  ],
-                ],
-              ),
-            ),
+                  )
+                : Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          current ??
+                              (hasLyrics ? '…' : '暂无歌词（请先导入 .lrc / .txt / .qrc）'),
+                          maxLines: 2,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: hasLyrics ? Colors.white : Colors.white54,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                          ),
+                        ),
+                        // 下一句只在有歌词时显示，帮助跟唱时提前看词。
+                        if (next != null) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Text(
+                            next,
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
           ),
           // 底部控制区与迷你播放器一致：切歌、播放暂停、进度与时间。
           Row(

@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_controller.dart
 // 职责：音乐主界面的唯一状态控制器：加载媒体库与偏好、连接原生播放宿主、
-//       转发播放/导入/删除/悬浮窗命令，并用 250ms 定时器推进播放进度显示。
-// 对外入口：MusicController.instance、initialize、importFiles、deleteTrack、
+//       转发播放/音频与歌词导入/删除/悬浮窗命令，并用 250ms 定时器推进播放进度显示。
+// 对外入口：MusicController.instance、initialize、importFiles、importLyrics、deleteTrack、
 //           playIndex、toggle、next、previous、seek、stop、setPlayMode、
 //           setOverlayStyle、showOverlay、hideOverlay。
 // 取舍：控制器是应用级单例，页面销毁后仍保留状态；真正的播放与通知由原生
@@ -16,9 +16,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'lrc_domain.dart';
 import 'music_domain.dart';
 import 'music_platform.dart';
 import 'music_repository.dart';
+import 'qrc_decoder.dart';
 
 // #region 导入结果
 /// 一次批量导入的结果；页面据此显示成功数量与失败文件名。
@@ -512,6 +514,119 @@ class MusicController extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  /// 让用户为指定歌曲选择并导入歌词文件（带时间轴的 .lrc 或无时间轴的纯文本）；返回是否保存成功。
+  ///
+  /// 支持 .lrc 与 .txt（UTF-8/GBK 自动识别）以及 QQ 音乐 .qrc 加密歌词（离线自动解密）。
+  /// 纯文本会保存为静态歌词，可在歌词页手动校准时间。
+  /// 歌词正文写入 music.db 的该歌曲记录；若原生队列仍在运行，同时同步整份队列。
+  Future<bool> importLyrics(MusicTrack track) async {
+    // 忙碌时拒绝重入，避免与音频导入、删除交叉修改同一批歌曲记录。
+    if (_busy) {
+      _error = '正在处理其他操作，请稍后再导入歌词。';
+      notifyListeners();
+      return false;
+    }
+    // 没有数据库主键的歌曲还没有落库，无法保存歌词。
+    if (track.id <= 0) {
+      _error = '这首歌尚未保存到媒体库，无法导入歌词。';
+      notifyListeners();
+      return false;
+    }
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    // 选择器、文件读取、解码与数据库写入统一包在外层 try，失败时保留原有歌词。
+    try {
+      // 用 FileType.any 避免 Android 无 lrc MIME 时被过滤掉；后缀在下方自行校验。
+      final PlatformFile? file = await FilePicker.pickFile(
+        dialogTitle: '选择歌词文件（.lrc / .txt / .qrc）',
+        type: FileType.any,
+      );
+      // 用户取消选择时直接结束，不改已有歌词也不显示错误。
+      if (file == null) return false;
+      final String fileName = file.name.toLowerCase();
+      final bool isQrc = fileName.endsWith('.qrc');
+      final bool isTextLyrics =
+          fileName.endsWith('.lrc') || fileName.endsWith('.txt');
+      // 只接受 .lrc、.txt 与 .qrc：避免误选音频或图片后把二进制内容存成歌词。
+      if (!isQrc && !isTextLyrics) {
+        _error = '请选择 .lrc、.txt 或 .qrc 格式的歌词文件。';
+        return false;
+      }
+      final List<int> bytes = await file.readAsBytes();
+      // QRC 是 QQ 音乐的加密歌词，先离线解密转成 LRC；普通歌词仍按 UTF-8/GBK 读取。
+      final String text = (isQrc ? decodeQrcLyrics(bytes) : decodeLyricsBytes(bytes))
+          .trim();
+      // 至少要有时轴歌词或纯文本歌词，空文件与乱码一律拒绝，避免把已有歌词覆盖掉。
+      final bool hasTimed = LrcDocument.parse(text) != null;
+      final bool hasPlain = plainLyricLines(text).isNotEmpty;
+      if (!hasTimed && !hasPlain) {
+        _error = '歌词文件是空的，或没有可显示的歌词内容。';
+        return false;
+      }
+      return await _saveLyricsContent(track, text);
+    } catch (error) {
+      // 读取、解码或数据库异常统一转成页面可读错误，不破坏已有歌词。
+      _error = '导入歌词失败：$error';
+      return false;
+    } finally {
+      // 成功、失败或取消都解除忙碌并刷新界面上的按钮与错误条。
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 保存校准页组装好的带时间轴 LRC；返回是否保存成功。
+  Future<bool> saveTimedLyrics(MusicTrack track, String timedLrc) async {
+    // 忙碌时拒绝重入，校准页一次只能保存一份歌词。
+    if (_busy) {
+      _error = '正在处理其他操作，请稍后再保存歌词时间。';
+      notifyListeners();
+      return false;
+    }
+    // 记录尚未落库时没有可写入的歌曲行。
+    if (track.id <= 0) {
+      _error = '这首歌尚未保存到媒体库，无法保存歌词时间。';
+      notifyListeners();
+      return false;
+    }
+    // 校准结果必须仍能被解析器读成带时间轴的歌词，否则拒绝保存。
+    if (LrcDocument.parse(timedLrc) == null) {
+      _error = '校准结果没有有效的时间标签，请检查每句时间。';
+      notifyListeners();
+      return false;
+    }
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    // 数据库写入统一包在 try 内，失败时保留数据库里的原歌词。
+    try {
+      return await _saveLyricsContent(track, timedLrc);
+    } catch (error) {
+      // 数据库异常转成页面可见错误，原歌词保留在数据库里不变。
+      _error = '保存歌词时间失败：$error';
+      return false;
+    } finally {
+      // 无论成功失败都解除忙碌并刷新界面。
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// 把已经校验过的歌词文本写入 music.db 并同步原生队列；调用方负责忙碌状态。
+  Future<bool> _saveLyricsContent(MusicTrack track, String text) async {
+    final bool saved = await MusicRepository.saveLyrics(track.id, text);
+    // 数据库中没有对应歌曲时说明列表已过期，明确报错而不是显示成功。
+    if (!saved) {
+      _error = '保存歌词失败：这首歌可能已被删除，请返回列表后重试。';
+      return false;
+    }
+    await _reloadTracks();
+    // 原生服务正在持有队列时同步整份队列，让当前曲目与后续自动切歌都拿到新歌词。
+    if (currentPath != null) await _syncQueue();
+    return true;
   }
 
   /// 从媒体库删除一首歌；若正在播放它，先停止服务再删文件。

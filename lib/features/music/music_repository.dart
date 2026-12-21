@@ -1,14 +1,13 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_repository.dart
-// 职责：音乐媒体库的本地持久化与导入流程：复制音频到私有目录、读取同名歌词、
-//       调用原生检索标签与封面、写入 music.db，以及删除歌曲时清理私有文件。
-// 对外入口：MusicRepository.loadTracks / importFile / deleteTrack /
+// 职责：音乐媒体库的本地持久化与导入流程：复制音频到私有目录、调用原生检索标签与封面、
+//       保存用户导入的歌词、写入 music.db，以及删除歌曲时清理私有文件。
+// 对外入口：MusicRepository.loadTracks / importFile / saveLyrics / deleteTrack /
 //           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode。
 // 取舍：导入后只引用应用自己的副本，卸载前一直保留，不依赖系统选择器的临时 URI；
 //       标签读取失败不阻断导入，用文件名兜底，避免一首坏标签让整批文件都失败。
 // ─────────────────────────────────────────────────────────────
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -40,7 +39,7 @@ class MusicRepository {
 
   /// 导入一个音频文件并返回落库后的歌曲。
   ///
-  /// 步骤固定为：校验扩展名 → 复制到私有目录 → 尽力读取同名歌词和标签 →
+  /// 步骤固定为：校验扩展名 → 复制到私有目录 → 读取标签与封面 →
   /// 写入数据库。数据库写入失败时会删掉刚复制的副本，避免留下孤儿文件。
   static Future<MusicTrack> importFile({
     required String sourcePath,
@@ -65,10 +64,8 @@ class MusicRepository {
         '${sanitizeMusicFileName(originalName)}';
     final File destination = File(p.join(directory.path, fileName));
     await source.copy(destination.path);
-    // 复制成功后尽力读歌词和标签；任一步失败都要在下方兜底清理副本。
+    // 复制成功后读取标签与封面；任一步失败都要在下方兜底清理副本。
     try {
-      // 歌词与标签都按「尽力而为」处理：读不到时仍可播放，只是展示信息少一些。
-      final String? lyrics = await _readLyrics(sourcePath);
       Map<String, Object?> metadata = const <String, Object?>{};
       // 标签由原生检索器读取；个别容器解析失败时只退回空标签，不拒绝导入。
       try {
@@ -98,7 +95,8 @@ class MusicRepository {
         coverPath: _text(metadata['coverPath']).isEmpty
             ? null
             : _text(metadata['coverPath']),
-        lrc: lyrics,
+        // Android 选择器返回的是缓存副本路径，找不到原目录的同名歌词；改为在歌曲菜单显式导入。
+        lrc: null,
         addedAt: DateTime.now().millisecondsSinceEpoch,
       );
       final Database database = await MusicDatabase.instance();
@@ -114,6 +112,24 @@ class MusicRepository {
       }
       rethrow;
     }
+  }
+
+  /// 保存用户为指定歌曲显式导入的歌词正文；找不到记录时返回 false。
+  ///
+  /// 只更新 music_tracks.lrc 一列，不动音频副本、封面与标题；返回是否真的更新了一行。
+  static Future<bool> saveLyrics(int trackId, String lrc) async {
+    // 主键为 0 的记录只是尚未落库的草稿，数据库里没有可更新的歌曲。
+    if (trackId <= 0) return false;
+    final Database database = await MusicDatabase.instance();
+    // 按主键精准更新，避免按路径误改到重复导入的同一首歌。
+    final int updated = await database.update(
+      'music_tracks',
+      <String, Object?>{'lrc': lrc},
+      where: 'id = ?',
+      whereArgs: <Object?>[trackId],
+    );
+    // 影响行数为 0 表示歌曲已被删除或 id 失效，交给调用方提示而不是假装成功。
+    return updated > 0;
   }
 
   /// 删除一首歌曲：先删数据库记录，再尽力清理音频和封面文件。
@@ -153,30 +169,6 @@ class MusicRepository {
     final Directory directory = Directory(p.join(documents.path, _musicFolder));
     await directory.create(recursive: true);
     return directory;
-  }
-
-  /// 查找并读取音频旁边的同名 .lrc 歌词；没有或为空时返回 null。
-  ///
-  /// 同时尝试小写和大写扩展名，兼容 Windows 拷贝过来的文件。
-  static Future<String?> _readLyrics(String sourcePath) async {
-    // 先查小写扩展名，再查大写；大小写敏感的文件系统也能找到同名歌词。
-    for (final String extension in <String>['.lrc', '.LRC']) {
-      final File file = File(p.setExtension(sourcePath, extension));
-      // 没有同名歌词文件时继续尝试另一种大小写。
-      if (!await file.exists()) continue;
-      // 逐字节读取歌词并按 UTF-8 容错解码，单个坏文件不能阻断音频导入。
-      try {
-        final List<int> bytes = await file.readAsBytes();
-        // LRC 绝大多数是 UTF-8；无法解码的字节用替换字符兜底，不让整首歌导入失败。
-        final String text = utf8.decode(bytes, allowMalformed: true).trim();
-        // 只有空白的歌词按没有歌词处理，避免悬浮窗出现空白歌词行。
-        return text.isEmpty ? null : text;
-      } catch (_) {
-        // 单个歌词文件读取失败只表示没有歌词，不影响音频导入。
-        return null;
-      }
-    }
-    return null;
   }
 
   /// 只删除私有音乐目录内的文件；数据库里的异常路径不能删到用户其它文件。
