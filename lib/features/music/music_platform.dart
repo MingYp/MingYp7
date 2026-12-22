@@ -58,10 +58,14 @@ class MusicPlatform {
     await channel.invokeMethod<void>('requestOverlayPermission');
   }
 
-  /// 显示或切换悬浮窗样式；原生负责挂载窗口和独立 Flutter 引擎。
-  static Future<void> showOverlay(MusicOverlayStyle style) async {
+  /// 显示或更新悬浮窗样式与歌词行数；原生负责挂载窗口和独立 Flutter 引擎。
+  static Future<void> showOverlay(
+    MusicOverlayStyle style, {
+    int lyricsLines = 2,
+  }) async {
     await channel.invokeMethod<void>('showOverlay', <String, Object?>{
       'style': style.id,
+      'lines': lyricsLines,
     });
   }
 

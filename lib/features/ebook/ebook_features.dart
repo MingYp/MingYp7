@@ -5,6 +5,9 @@
 //       时钟、数据库、平台或外部图片，避免图文/语音改变已经保存的文字锚点。
 // ─────────────────────────────────────────────────────────────
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 // #region 分组与批量结果
 /// 一本书只关联一个分组；解散分组不删除任何书籍或阅读记录。
 class EbookGroup {
@@ -234,7 +237,7 @@ class EbookRichBlock {
   /// 同一原文范围上的基本格式，不含CSS。
   final List<EbookStyleRange> styles;
 
-  /// 包内规范相对路径，绝不能是网络或系统文件地址。
+  /// 包内规范相对路径，或以 [inlineSvgPathPrefix] 开头的内嵌 SVG 伪路径；绝不能是网络或系统文件地址。
   final String? imagePath;
 
   /// 图片说明，只显示不加入旧canonical字符数。
@@ -242,6 +245,28 @@ class EbookRichBlock {
 
   /// 方便UI判断，避免用路径空值猜测类型。
   bool get isImage => kind == EbookRichBlockKind.image;
+}
+// #endregion
+
+// #region 内嵌 SVG 伪路径
+/// 内嵌 `<svg>` 序列化后的伪图片路径前缀；后面接 UTF-8 字节的 URL-safe Base64。
+const String inlineSvgPathPrefix = 'inline-svg:';
+
+/// 把内嵌 SVG 的 UTF-8 字节编码成可存入 [EbookRichBlock.imagePath] 的伪路径。
+String encodeInlineSvgPath(List<int> utf8Bytes) =>
+    '$inlineSvgPathPrefix${base64Url.encode(utf8Bytes)}';
+
+/// 从内嵌 SVG 伪路径还原原始字节；不是伪路径或 Base64 损坏时返回 null。
+Uint8List? decodeInlineSvgPath(String path) {
+  // 普通包内路径不属于内嵌 SVG 伪路径，交给原有 EPUB 资源读取流程。
+  if (!path.startsWith(inlineSvgPathPrefix)) return null;
+  try {
+    // 去掉前缀后解码；Base64 损坏或内容非法时统一按不可用处理。
+    return base64Url.decode(path.substring(inlineSvgPathPrefix.length));
+  } catch (_) {
+    // 伪路径损坏只让这一张图回退占位，不应让整章阅读失败。
+    return null;
+  }
 }
 // #endregion
 

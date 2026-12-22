@@ -6,6 +6,7 @@
 //       位图与 SVG 都按原字节读出：解析与绘制交给上层，避免这里引入渲染依赖。
 // ─────────────────────────────────────────────────────────────
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -337,32 +338,122 @@ class EbookRichSource {
 
   /// 记录零宽图片事件，不 flush 正文分隔、不写 ALT/caption，保持原 body 完全不变。
   void recordImage(dom.Element node, int offset) {
-    final String tag = node.localName ?? '';
-    final String source = node.attributes['src'] ?? '';
-    final String originalAlt = (node.attributes['alt'] ?? '').trim();
+    final String tag = (node.localName ?? '').toLowerCase();
+    // SVG 容器可能只是引用一张位图/另一张 SVG（常见封面页），也可能本身是内嵌矢量图。
+    if (tag == 'svg') {
+      _recordSvg(node, offset);
+      return;
+    }
+    // 普通 img 走单张图片解析；扩展名 .svg 现在也属于可读取的矢量图资源。
+    _recordImageSource(
+      offset,
+      node.attributes['src'] ?? '',
+      (node.attributes['alt'] ?? '').trim(),
+    );
+  }
+
+  /// 记录一个 `<img src>` 或 `<image href>` 引用；只接受包内存在的位图与 SVG。
+  void _recordImageSource(int offset, String source, String originalAlt) {
     final String? path = _resolveImagePath(htmlPath, source);
     final String extension = path == null
         ? ''
         : p.posix.extension(path).toLowerCase();
     String? readable;
     String warning = '';
-    if (tag == 'svg' || extension == '.svg') {
-      warning = 'SVG 图片暂不支持';
-    } else if (path == null) {
+    // 先确认路径是包内资源，再判断扩展名，最后确认资源在 ZIP 中真实存在。
+    if (path == null) {
       warning = '图片不是可读取的包内资源（远程或路径无效）';
-    } else if (!_bitmapExtensions.contains(extension)) {
+    } else if (!_bitmapExtensions.contains(extension) &&
+        !_vectorExtensions.contains(extension)) {
       warning = '该图片格式暂不支持';
     } else if (!imageExists(path)) {
       warning = '包内图片不存在';
     } else {
       readable = path;
     }
+    // 有警告时把原因附到 ALT 后面，保留原说明并让兼容摘要能定位。
     final String alt = warning.isEmpty
         ? originalAlt
         : originalAlt.isEmpty
         ? warning
         : '$originalAlt（$warning）';
     _images.add(_SourceImage(offset, readable, alt));
+  }
+
+  /// 记录 `<svg>` 元素：优先使用其中 `<image href/xlink:href>` 引用的包内图片；
+  /// 没有可读的图片引用时，把内嵌 SVG 标记序列化保存，交给 flutter_svg 矢量渲染。
+  void _recordSvg(dom.Element svg, int offset) {
+    final String svgAlt = (svg.attributes['alt'] ??
+            svg.attributes['aria-label'] ??
+            '')
+        .trim();
+    bool foundReference = false;
+    // SVG 里可能有多张 <image>，逐个按当前 HTML 所在目录解析，兼容包内嵌套目录。
+    for (final dom.Element image in _descendantsNamed(svg, 'image')) {
+      final String href = _imageHref(image);
+      // 没有 href 的 <image> 没有可读取内容，继续检查其它引用。
+      if (href.isEmpty) continue;
+      foundReference = true;
+      final String alt = (image.attributes['alt'] ?? svgAlt).trim();
+      // 每个引用都走完整路径/扩展名/存在性校验，失败项会生成带原因的占位。
+      _recordImageSource(offset, href, alt);
+    }
+    // 没有图片引用时才是纯内嵌矢量图：序列化 outerHtml 保存为 inline-svg 伪路径。
+    if (!foundReference) {
+      final String? inlinePath = _inlineSvgPath(svg);
+      if (inlinePath != null) {
+        _images.add(_SourceImage(offset, inlinePath, svgAlt));
+      } else {
+        final String warning = '内嵌 SVG 图片过大或无法读取';
+        _images.add(
+          _SourceImage(
+            offset,
+            null,
+            svgAlt.isEmpty ? warning : '$svgAlt（$warning）',
+          ),
+        );
+      }
+    }
+  }
+
+  /// 深度优先收集局部名为 [localName] 的后代元素，用于定位内嵌 SVG 中的 `<image>`。
+  Iterable<dom.Element> _descendantsNamed(dom.Element root, String localName) sync* {
+    for (final dom.Element child in root.children) {
+      // 命中后先产出该元素，再继续深入它的子树，兼容被分组包裹的图片引用。
+      if ((child.localName ?? '').toLowerCase() == localName) yield child;
+      yield* _descendantsNamed(child, localName);
+    }
+  }
+
+  /// 读取 SVG `<image>` 的图片地址，兼容 SVG 2 的 href 与旧版 xlink:href。
+  String _imageHref(dom.Element image) {
+    // html 包的 DOM 会把带命名空间的属性键存成 AttributeName，需遍历键字符串判断。
+    for (final MapEntry<Object, String> entry in image.attributes.entries) {
+      final String name = entry.key.toString().toLowerCase();
+      // 同时兼容 href、xlink:href 以及带其它命名空间前缀的 :href 写法。
+      if (name == 'href' || name == 'xlink:href' || name.endsWith(':href')) {
+        final String value = entry.value.trim();
+        // 忽略空白地址，让调用方继续查找其它引用或走内嵌 SVG 分支。
+        if (value.isNotEmpty) return value;
+      }
+    }
+    return '';
+  }
+
+  /// 把内嵌 SVG 序列化并编码成 `inline-svg:` 伪路径；过大或序列化失败返回 null。
+  String? _inlineSvgPath(dom.Element svg) {
+    try {
+      final String markup = svg.outerHtml.trim();
+      // 空标记不产生图片；超限内嵌 SVG 不写入缓存，避免把一条收藏撑爆。
+      if (markup.isEmpty) return null;
+      final List<int> bytes = utf8.encode(markup);
+      // 1MiB 的源码上限兼顾常见矢量插画与图文磁盘缓存 12MiB 的整条容量。
+      if (bytes.length > 1024 * 1024) return null;
+      return encodeInlineSvgPath(bytes);
+    } catch (_) {
+      // 序列化异常只让这张内嵌图降级为占位，不影响整章解析。
+      return null;
+    }
   }
 
   /// 无文字资源的图像可在全书解析结束后并入邻章，不能为它插章破坏既有位置。

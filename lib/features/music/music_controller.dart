@@ -69,6 +69,9 @@ class MusicController extends ChangeNotifier {
   /// 悬浮窗样式；持久化在 music_prefs。
   MusicOverlayStyle _overlayStyle = MusicOverlayStyle.mini;
 
+  /// 歌词显示行数（只能为 1 或 2）；桌面歌词与透明歌词共用，持久化在 music_prefs。
+  int _lyricsLines = 2;
+
   /// 播放模式；持久化在 music_prefs。
   MusicPlayMode _playMode = MusicPlayMode.repeatAll;
 
@@ -112,6 +115,9 @@ class MusicController extends ChangeNotifier {
 
   /// 当前悬浮窗样式。
   MusicOverlayStyle get overlayStyle => _overlayStyle;
+
+  /// 当前歌词显示行数：1 为单行，2 为双行。
+  int get lyricsLines => _lyricsLines;
 
   /// 当前播放模式。
   MusicPlayMode get playMode => _playMode;
@@ -186,11 +192,13 @@ class MusicController extends ChangeNotifier {
       final MusicOverlayStyle style =
           await MusicRepository.loadOverlayStyle();
       final MusicPlayMode mode = await MusicRepository.loadPlayMode();
+      final int lines = await MusicRepository.loadLyricsLines();
       _tracks
         ..clear()
         ..addAll(stored);
       _overlayStyle = style;
       _playMode = mode;
+      _lyricsLines = lines;
     } catch (error) {
       // 读取失败时保留空列表，不让异常阻断平台连接。
       _error = '读取本地音乐失败：$error';
@@ -390,10 +398,41 @@ class MusicController extends ChangeNotifier {
     if (_overlayVisible) {
       // 原生切换失败只记错误，下一次显示或切换时可再试。
       try {
-        await MusicPlatform.showOverlay(style);
+        await MusicPlatform.showOverlay(style, lyricsLines: _lyricsLines);
       } catch (error) {
         // 原生切换失败只记错误，下一次显示或切换时可再试。
         _error = '切换悬浮样式失败：$error';
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 切换歌词显示行数（1 或 2）；桌面歌词与透明歌词共用，已显示悬浮窗时立即通知原生。
+  Future<void> setLyricsLines(int lines) async {
+    final int normalized = lines == 1 ? 1 : 2;
+    // 行数没有变化时无需保存或通知原生。
+    if (_lyricsLines == normalized) return;
+    _lyricsLines = normalized;
+    notifyListeners();
+    // 先保存偏好；失败时仍保留本次选择，但把原因显示给用户。
+    try {
+      await MusicRepository.saveLyricsLines(normalized);
+    } catch (error) {
+      // 偏好保存失败只提示，不中断本次会话的显示行数切换。
+      _error = '保存歌词行数失败：$error';
+      notifyListeners();
+    }
+    // 悬浮窗已显示时通知原生更新窗口尺寸和悬浮界面。
+    if (_overlayVisible) {
+      // 原生切换失败只记错误，下次打开或切换时会再尝试。
+      try {
+        await MusicPlatform.showOverlay(
+          _overlayStyle,
+          lyricsLines: _lyricsLines,
+        );
+      } catch (error) {
+        // 原生通知失败时保留本地行数偏好，并提示用户。
+        _error = '切换歌词行数失败：$error';
         notifyListeners();
       }
     }
@@ -411,7 +450,10 @@ class MusicController extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      await MusicPlatform.showOverlay(_overlayStyle);
+      await MusicPlatform.showOverlay(
+        _overlayStyle,
+        lyricsLines: _lyricsLines,
+      );
       return true;
     } catch (error) {
       // 原生拒绝或通道异常时保留当前播放，只把原因交给页面提示。

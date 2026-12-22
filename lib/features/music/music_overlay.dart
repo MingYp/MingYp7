@@ -87,6 +87,9 @@ class MusicOverlayController extends ChangeNotifier {
   /// 当前悬浮样式。
   MusicOverlayStyle _style = MusicOverlayStyle.mini;
 
+  /// 歌词显示行数（1 或 2）；桌面歌词与透明歌词共用，状态栏歌词固定单行。
+  int _lyricsLines = 2;
+
   /// 最近一次快照到达时间，用于两次推送之间插值进度。
   DateTime _stateAt = DateTime.now();
 
@@ -109,6 +112,9 @@ class MusicOverlayController extends ChangeNotifier {
 
   /// 当前样式。
   MusicOverlayStyle get style => _style;
+
+  /// 当前歌词显示行数：1 为单行，2 为双行。
+  int get lyricsLines => _lyricsLines;
 
   /// 最近错误；没有时为 null。
   String? get error => _error;
@@ -192,6 +198,9 @@ class MusicOverlayController extends ChangeNotifier {
     final Object? styleId = ready?['style'];
     // 原生样式标识不是字符串时退回迷你播放器，避免悬浮窗无法渲染。
     _style = MusicOverlayStyle.fromId(styleId is String ? styleId : null);
+    final Object? lineValue = ready?['lines'];
+    // 行数只接受数字 1，其余（缺失、2 或异常值）回落双行，保证窗口尺寸与布局一致。
+    _lyricsLines = lineValue is num && lineValue.toInt() == 1 ? 1 : 2;
     final Object? readyError = ready?['error'];
     // 入口连接原生失败时把原因带到悬浮窗内，而不是留一块透明窗口。
     if (readyError is String && readyError.trim().isNotEmpty) {
@@ -220,6 +229,14 @@ class MusicOverlayController extends ChangeNotifier {
         _style = MusicOverlayStyle.fromId(
           styleId is String ? styleId : null,
         );
+        unawaited(_resizeForStyle());
+        notifyListeners();
+        return null;
+      // 主界面切换了歌词行数：立即重排歌词并调整窗口高度。
+      case 'lines':
+        final Object? lineValue = call.arguments;
+        // 行数只接受数字 1，其它值统一按双行布局处理。
+        _lyricsLines = lineValue is num && lineValue.toInt() == 1 ? 1 : 2;
         unawaited(_resizeForStyle());
         notifyListeners();
         return null;
@@ -269,15 +286,30 @@ class MusicOverlayController extends ChangeNotifier {
     }
   }
 
-  /// 按当前样式请求窗口尺寸：迷你播放器更矮，桌面歌词需要更高空间。
+  /// 按当前样式与歌词行数请求窗口尺寸；状态栏歌词固定单行，其它歌词样式跟随行数设置。
   Future<void> _resizeForStyle() async {
-    final bool lyrics = _style == MusicOverlayStyle.lyrics;
-    // 按样式选择窗口逻辑尺寸；桌面歌词要更高，给当前句和下一句留空间。
+    final double width;
+    final double height;
+    // 状态栏歌词固定单行并贴屏幕顶部，窗口只需容纳一行字。
+    if (_style == MusicOverlayStyle.statusBar) {
+      width = 360;
+      height = 36;
+    } else if (_style == MusicOverlayStyle.transparent) {
+      // 透明歌词没有背景卡片与拖动把手留白，两行比单行多一行行高。
+      width = 360;
+      height = _lyricsLines == 1 ? 72 : 104;
+    } else if (_style == MusicOverlayStyle.lyrics) {
+      // 桌面歌词保留顶部把手与歌词区，单行时把下部多余高度收紧。
+      width = 330;
+      height = _lyricsLines == 1 ? 190 : 210;
+    } else {
+      // 迷你播放器使用固定尺寸，不受歌词行数设置影响。
+      width = 270;
+      height = 170;
+    }
+    // 把计算好的尺寸交给原生服务更新窗口；尺寸调整失败只显示提示，不改变当前布局。
     try {
-      await MusicOverlayPlatform.resize(
-        lyrics ? 330 : 270,
-        lyrics ? 210 : 170,
-      );
+      await MusicOverlayPlatform.resize(width, height);
     } catch (error) {
       // 尺寸调整失败只显示在悬浮窗内，当前布局仍按固定逻辑尺寸渲染。
       _error = '调整悬浮窗尺寸失败：$error';
@@ -405,7 +437,7 @@ class MusicOverlayApp extends StatelessWidget {
 // #endregion
 
 // #region 悬浮界面
-/// 悬浮内容：按样式选择迷你播放器或桌面歌词。
+/// 悬浮内容：按样式选择迷你播放器、桌面歌词、透明歌词或状态栏歌词。
 class _OverlayBody extends StatelessWidget {
   /// 构造悬浮内容；状态全部来自控制器。
   const _OverlayBody({required this.controller});
@@ -416,20 +448,28 @@ class _OverlayBody extends StatelessWidget {
   /// 根据当前样式构建对应布局；引擎尚无 FlutterView 时不渲染固定高度控件。
   @override
   Widget build(BuildContext context) {
-    // 原生可以先启动引擎再挂载窗口；零尺寸首帧直接留空，避免溢出。
-    if (MediaQuery.sizeOf(context).height < 100) {
+    // 原生可以先启动引擎再挂载窗口；状态栏歌词只有 36 高，低于 30 才留空首帧。
+    if (MediaQuery.sizeOf(context).height < 30) {
       return const SizedBox.shrink();
     }
-    // 监听控制器重建；当前样式决定渲染迷你播放器还是桌面歌词。
+    // 监听控制器重建；当前样式决定渲染哪种悬浮界面。
     return AnimatedBuilder(
       animation: controller,
-      builder: (BuildContext context, Widget? child) => _OverlayFrame(
-        error: controller.error,
-        // 选桌面歌词就渲染歌词布局，否则显示迷你播放器。
-        child: controller.style == MusicOverlayStyle.lyrics
-            ? _LyricsOverlay(controller: controller)
-            : _MiniOverlay(controller: controller),
-      ),
+      builder: (BuildContext context, Widget? child) {
+        // 透明歌词与状态栏歌词不使用深色卡片背景，直接显示带阴影的文字。
+        if (controller.style == MusicOverlayStyle.transparent ||
+            controller.style == MusicOverlayStyle.statusBar) {
+          return _TransparentLyricsOverlay(controller: controller);
+        }
+        // 迷你播放器与桌面歌词继续使用带拖动把手和错误提示的深色外框。
+        return _OverlayFrame(
+          error: controller.error,
+          // 选桌面歌词就渲染歌词布局，否则显示迷你播放器。
+          child: controller.style == MusicOverlayStyle.lyrics
+              ? _LyricsOverlay(controller: controller)
+              : _MiniOverlay(controller: controller),
+        );
+      },
     );
   }
 }
@@ -651,6 +691,7 @@ class _LyricsOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double progress = _progress(controller);
+    final int lines = controller.lyricsLines;
     final String? current = controller.currentLyric;
     final String? next = controller.nextLyric;
     final bool hasLyrics = controller.lyrics != null;
@@ -728,9 +769,17 @@ class _LyricsOverlay extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         Text(
-                          current ??
-                              (hasLyrics ? '…' : '暂无歌词（请先导入 .lrc / .txt / .qrc）'),
-                          maxLines: 2,
+                          lines == 1
+                              ? (current ??
+                                    next ??
+                                    (hasLyrics
+                                        ? '…'
+                                        : '暂无歌词（请先导入 .lrc / .txt / .qrc）'))
+                              : (current ??
+                                    (hasLyrics
+                                        ? '…'
+                                        : '暂无歌词（请先导入 .lrc / .txt / .qrc）')),
+                          maxLines: lines == 1 ? 1 : 2,
                           textAlign: TextAlign.center,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -741,7 +790,7 @@ class _LyricsOverlay extends StatelessWidget {
                           ),
                         ),
                         // 下一句只在有歌词时显示，帮助跟唱时提前看词。
-                        if (next != null) ...<Widget>[
+                        if (lines == 2 && next != null) ...<Widget>[
                           const SizedBox(height: 4),
                           Text(
                             next,
@@ -802,6 +851,108 @@ class _LyricsOverlay extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 透明歌词与状态栏歌词：无背景卡片，只显示带黑色阴影的歌词文字。
+///
+/// 透明歌词可共用桌面歌词的单行/双行设置；状态栏歌词固定单行、字号更小，
+/// 窗口由原生贴在屏幕顶部，顶部仍然保留透明拖动条方便调整位置。
+class _TransparentLyricsOverlay extends StatelessWidget {
+  /// 构造透明歌词；[controller] 提供当前歌词、歌词行数与纯文本全文。
+  const _TransparentLyricsOverlay({required this.controller});
+
+  /// 悬浮窗状态控制器。
+  final MusicOverlayController controller;
+
+  /// 透明歌词布局：按样式选字号与顶边留白，按行数安排当前句与下一句。
+  @override
+  Widget build(BuildContext context) {
+    final bool statusBar = controller.style == MusicOverlayStyle.statusBar;
+    // 状态栏歌词固定单行，其它透明歌词跟随设置里的单行/双行。
+    final int lines = statusBar ? 1 : controller.lyricsLines;
+    final String? current = controller.currentLyric;
+    final String? next = controller.nextLyric;
+    final String? plainLyrics = controller.plainLyricsText;
+    final bool hasTimed = controller.lyrics != null;
+    final double fontSize = statusBar ? 15 : 20;
+    // 透明歌词顶部留出原生拖动条高度；状态栏歌词要真正画到状态栏区域，所以贴近顶边。
+    final double topPadding = statusBar ? 2 : 26;
+    final Widget body;
+    // 没有时间轴的纯文本仍静态显示全文，不强行按 1/2 行截断。
+    if (plainLyrics != null) {
+      body = SingleChildScrollView(
+        child: Text(
+          plainLyrics,
+          textAlign: TextAlign.center,
+          style: _outlineLyricStyle(fontSize),
+        ),
+      );
+    } else if (lines == 1) {
+      // 单行模式：优先当前句，前奏阶段显示下一句，没有歌词才显示占位。
+      final String oneLine =
+          current ??
+          next ??
+          (hasTimed ? '…' : '暂无歌词（请先导入 .lrc / .txt / .qrc）');
+      body = Text(
+        oneLine,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: _outlineLyricStyle(fontSize, dimmed: !hasTimed && current == null),
+      );
+    } else {
+      // 双行模式：当前句在上，下一句在下；下一句用较暗颜色区分层次。
+      body = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            current ??
+                (hasTimed ? '…' : '暂无歌词（请先导入 .lrc / .txt / .qrc）'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: _outlineLyricStyle(fontSize),
+          ),
+          // 下一句只在实际存在时显示，前奏或最后一句时不留空行。
+          if (next != null) ...<Widget>[
+            const SizedBox(height: 2),
+            Text(
+              next,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: _outlineLyricStyle(fontSize - 4, dimmed: true),
+            ),
+          ],
+        ],
+      );
+    }
+    // 用完全透明的 Material 承载文字，不绘制背景、卡片或圆角。
+    return Material(
+      color: Colors.transparent,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(14, topPadding, 14, 6),
+        child: Center(child: body),
+      ),
+    );
+  }
+}
+
+/// 透明歌词文字样式：白字加多方向黑色阴影，保证在亮色或暗色壁纸上都能尽量看清。
+TextStyle _outlineLyricStyle(double fontSize, {bool dimmed = false}) {
+  return TextStyle(
+    color: dimmed ? Colors.white70 : Colors.white,
+    fontSize: fontSize,
+    fontWeight: dimmed ? FontWeight.w500 : FontWeight.w700,
+    height: 1.25,
+    shadows: const <Shadow>[
+      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(-1, -1)),
+      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(1, -1)),
+      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(-1, 1)),
+      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(1, 1)),
+      Shadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2)),
+    ],
+  );
 }
 
 /// 计算进度条 0 到 1 的比例；未知时长时返回 0。

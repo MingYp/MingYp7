@@ -62,6 +62,8 @@ internal object MusicHost {
     private var overlayStarting = false
     private var overlayVisible = false
     private var overlayStyle = "mini"
+    // 歌词显示行数（1 或 2）；桌面歌词与透明歌词共用，状态栏歌词固定单行。
+    private var overlayLines = 2
     // 服务尚未创建时的播放命令排队，超时后明确报错。
     private val pendingCommands = ArrayDeque<PendingCommand>()
 
@@ -203,8 +205,10 @@ internal object MusicHost {
             }
             // showOverlay：从界面按钮发起，宿主再校验权限并启动服务。
             "showOverlay" -> {
-                val style = (call.arguments as? Map<*, *>)?.get("style") as? String
-                showOverlay(connection.owner, style, result)
+                val arguments = call.arguments as? Map<*, *>
+                val style = arguments?.get("style") as? String
+                val lines = (arguments?.get("lines") as? Number)?.toInt() ?: 2
+                showOverlay(connection.owner, style, lines, result)
             }
             // hideOverlay：关闭小窗但不停止播放。
             "hideOverlay" -> hideOverlay(result)
@@ -429,6 +433,7 @@ internal object MusicHost {
     private fun showOverlay(
         activity: MainActivity,
         style: String?,
+        lines: Int,
         result: MethodChannel.Result,
     ) {
         // 已销毁或正在收尾的页面不能启动前台服务。
@@ -441,22 +446,32 @@ internal object MusicHost {
             result.error("OVERLAY_PERMISSION_DENIED", "请先允许显示在其他应用上层。", null)
             return
         }
-        // 只认识 lyrics，其它样式值统一按迷你播放器处理，兼容旧存档与脏参数。
-        val normalized = if (style == "lyrics") "lyrics" else "mini"
+        // 只认识桌面歌词/透明歌词/状态栏歌词，其它样式值统一按迷你播放器处理。
+        val normalized = when (style) {
+            "lyrics" -> "lyrics"
+            "transparent" -> "transparent"
+            "statusBar" -> "statusBar"
+            else -> "mini"
+        }
         overlayStyle = normalized
+        // 行数只接受 1 或 2；其它输入按双行处理，避免窗口尺寸计算出错。
+        val normalizedLines = if (lines == 1) 1 else 2
+        overlayLines = normalizedLines
         val existing = overlayService
         // 悬浮服务已存在时只更新样式与尺寸，不重新启动前台服务。
         if (existing != null) {
             // 已经显示时只切换样式；服务先改窗口尺寸，悬浮引擎就绪后由 Dart 重排界面。
-            existing.setStyle(normalized)
+            existing.setStyle(normalized, normalizedLines)
             val connection = overlay
             // 引擎尚未 ready 时 ready 回复会带回最新样式，此处不提前发事件以免丢失。
             if (connection?.service === existing && connection.ready) {
                 try {
                     connection.channel.invokeMethod("style", normalized)
+                    // 行数与样式一起推给已就绪悬浮引擎，让它重排歌词并重新请求窗口尺寸。
+                    connection.channel.invokeMethod("lines", normalizedLines)
                 } catch (error: RuntimeException) {
-                    // 样式事件发送失败时悬浮引擎会在下次 ready 或刷新时读取最新尺寸。
-                    Log.e(TAG, "发送悬浮样式事件失败", error)
+                    // 样式或行数事件发送失败时悬浮引擎会在下次 ready 或刷新时读取最新值。
+                    Log.e(TAG, "发送悬浮样式/行数事件失败", error)
                 }
             }
             result.success(null)
@@ -499,6 +514,9 @@ internal object MusicHost {
 
     /** 当前悬浮样式；悬浮服务创建时读取最新值，防止连续切换丢样式。 */
     fun overlayStyleNow(): String = overlayStyle
+
+    /** 当前歌词显示行数；悬浮服务创建或切换样式时读取最新值。 */
+    fun overlayLinesNow(): Int = overlayLines
 
     /** 悬浮服务开始显示：登记服务并标记悬浮窗已启动。 */
     fun onOverlayServiceCreated(created: MusicOverlayService) {
@@ -573,10 +591,11 @@ internal object MusicHost {
             // ready：Dart 界面和通道处理器都装好后才标记可推送状态。
             "ready" -> {
                 connection.ready = true
-                // ready 回复一并带回样式与最近状态，避免首帧空白再等一次推送。
+                // ready 回复一并带回样式、歌词行数与最近状态，避免首帧空白再等一次推送。
                 result.success(
                     mapOf(
                         "style" to overlayStyle,
+                        "lines" to overlayLines,
                         "state" to lastState,
                     ),
                 )

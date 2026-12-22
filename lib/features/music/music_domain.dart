@@ -199,13 +199,19 @@ String sanitizeMusicFileName(String name) {
 // #endregion
 
 // #region 悬浮样式
-/// 桌面悬浮窗的两种展示方式；具体布局由独立悬浮引擎实现。
+/// 音乐悬浮窗的展示方式；具体布局由独立悬浮引擎和原生窗口服务实现。
 enum MusicOverlayStyle {
   /// 迷你播放器：封面、歌名、歌手和一排播放控制，适合边做别的事边切歌。
   mini,
 
   /// 桌面歌词：以当前歌词行为主，附上一行下一句，适合跟唱或看词。
-  lyrics;
+  lyrics,
+
+  /// 透明歌词：无背景卡片，只显示歌词文字，可切换单行或双行。
+  transparent,
+
+  /// 状态栏歌词：贴在屏幕顶部状态栏位置的单行透明歌词条。
+  statusBar;
 
   /// 稳定标识，写入本地设置并传给原生悬浮服务。
   String get id => name;
@@ -216,6 +222,10 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.mini => '迷你播放器',
     // 桌面歌词以歌词上下文为主。
     MusicOverlayStyle.lyrics => '桌面歌词',
+    // 透明歌词无背景，并可在单行与双行之间切换。
+    MusicOverlayStyle.transparent => '透明歌词',
+    // 状态栏歌词固定在屏幕顶部状态栏位置，仅单行显示。
+    MusicOverlayStyle.statusBar => '状态栏歌词',
   };
 
   /// 一句话说明，帮助用户在切换前知道会看到什么。
@@ -224,12 +234,24 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.mini => '封面、歌名与播放控制，可拖动',
     // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
     MusicOverlayStyle.lyrics => '显示当前歌词，可在歌曲菜单导入 .lrc/.txt/.qrc',
+    // 说明透明歌词与行数切换能力。
+    MusicOverlayStyle.transparent => '无背景只显示歌词文字，可切换单行或双行',
+    // 说明状态栏歌词的位置与固定单行形态。
+    MusicOverlayStyle.statusBar => '位于屏幕顶部状态栏位置的单行透明歌词条',
   };
+
+  /// 是否可切换歌词显示行数；只有桌面歌词与透明歌词支持，迷你播放器和状态栏歌词不适用。
+  bool get supportsLineToggle =>
+      this == MusicOverlayStyle.lyrics || this == MusicOverlayStyle.transparent;
 
   /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。
   static MusicOverlayStyle fromId(String? id) => switch (id) {
     // 只有明确传入 lyrics 才启用桌面歌词。
     'lyrics' => MusicOverlayStyle.lyrics,
+    // 明确传入 transparent 时启用无背景的透明歌词。
+    'transparent' => MusicOverlayStyle.transparent,
+    // 明确传入 statusBar 时启用屏幕顶部状态栏歌词。
+    'statusBar' => MusicOverlayStyle.statusBar,
     // 缺失或未知值统一回到迷你播放器。
     _ => MusicOverlayStyle.mini,
   };

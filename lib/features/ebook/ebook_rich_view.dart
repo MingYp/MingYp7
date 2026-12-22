@@ -14,6 +14,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:xml/xml.dart';
 
 import 'ebook_domain.dart';
 import 'ebook_features.dart';
@@ -1337,11 +1338,14 @@ class _EpubImagePageState extends State<_EpubImagePage> {
     // 每次（重）加载都先作废上一次的解码资格。
     _invalidateDecodedPresentation();
     final String? path = widget.block.imagePath;
+    final bool inlineSvg = path != null && path.startsWith(inlineSvgPathPrefix);
     // 仓库再次校验包内路径和大小；UI也拒绝所有scheme及协议相对地址，绝不下载网络图。
+    // 内嵌 SVG 伪路径不是网络地址，单独放行后由本地解码函数还原源码字节。
     if (path == null ||
         path.isEmpty ||
-        path.startsWith('//') ||
-        (Uri.tryParse(path)?.hasScheme ?? true)) {
+        (!inlineSvg &&
+            (path.startsWith('//') ||
+                (Uri.tryParse(path)?.hasScheme ?? true)))) {
       _loading = false;
       return null;
     }
@@ -1354,12 +1358,19 @@ class _EpubImagePageState extends State<_EpubImagePage> {
   /// 解码前校验宽高必须为正：损坏的图片文件可能解出 0×0，
   /// 直接交给渲染层会得到一张看不见的图，用户会以为图片丢了。
   Future<_LocalImageData> _readImage(String path) async {
-    final Uint8List bytes = await EbookRepository.loadEpubImage(
-      widget.fileName,
-      path,
-    );
-    // SVG 是矢量图：没有位图头可解析，交给 SVG 渲染器按声明尺寸处理。
-    if (path.toLowerCase().endsWith('.svg')) {
+    final bool inlineSvg = path.startsWith(inlineSvgPathPrefix);
+    final Uint8List bytes;
+    // 内嵌 SVG 伪路径直接还原序列化源码，不访问 EPUB 压缩包；普通图片仍走仓库按路径读取。
+    if (inlineSvg) {
+      final Uint8List? decoded = decodeInlineSvgPath(path);
+      // 伪路径损坏说明缓存不可信，抛出格式错误由外层显示占位与重试。
+      if (decoded == null) throw const FormatException('内嵌 SVG 图片数据损坏');
+      bytes = decoded;
+    } else {
+      bytes = await EbookRepository.loadEpubImage(widget.fileName, path);
+    }
+    // SVG 是矢量图：包内 .svg 与内嵌 SVG 伪路径都没有位图头，交给 SVG 渲染器按声明尺寸处理。
+    if (inlineSvg || path.toLowerCase().endsWith('.svg')) {
       final _LocalImageData? svg = _readSvg(bytes);
       // SVG 解析失败时抛出格式错误，由外层降级为占位提示。
       if (svg == null) throw const FormatException('SVG 图片解析失败');
@@ -1383,44 +1394,76 @@ class _EpubImagePageState extends State<_EpubImagePage> {
     }
   }
 
-  /// 解析 SVG 字节并取出声明尺寸；解析失败或没有尺寸时返回 null。
+  /// 解析 SVG 字节并取出声明尺寸；解析失败或根元素不是 svg 时返回 null。
   ///
-  /// 这里只做轻量校验：确认它是 SVG 文本并取出一个可用的宽高，
-  /// 真正的绘制交给 flutter_svg，避免自己实现矢量渲染。
+  /// 用 XML 解析器读取属性而不再用正则猜引号顺序：单引号、换行属性、无单位或 px 的
+  /// width/height 以及 viewBox 都能正确识别；真正的绘制仍交给 flutter_svg。
   _LocalImageData? _readSvg(Uint8List bytes) {
-    try { // SVG 解析失败时按占位处理
-      final String text = utf8.decode(bytes);
-      // 必须含 svg 根标签才认为是矢量图，防止把任意文本当图渲染。
-      if (!text.contains('<svg')) return null;
-      // 从根标签里读 width/height：优先用绝对尺寸，其次用 viewBox。
-      final RegExpMatch? sizeMatch = RegExp(
-        r'<svg[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"',
-      ).firstMatch(text);
-      if (sizeMatch != null) { // 优先用根标签的绝对尺寸
-        final double width = double.tryParse(sizeMatch.group(1)!) ?? 0;
-        final double height = double.tryParse(sizeMatch.group(2)!) ?? 0;
-        // 尺寸为正才可用；否则退回 viewBox 或默认比例。
-        if (width > 0 && height > 0) {
-          return _LocalImageData(bytes, width.round(), height.round(), isSvg: true);
-        }
-      }
-      final RegExpMatch? viewBoxMatch = RegExp(
-        r'<svg[^>]*\bviewBox="[\d.]+\s+[\d.]+\s+([0-9.]+)\s+([0-9.]+)"',
-      ).firstMatch(text);
-      if (viewBoxMatch != null) { // 没有绝对尺寸时用 viewBox
-        final double width = double.tryParse(viewBoxMatch.group(1)!) ?? 0;
-        final double height = double.tryParse(viewBoxMatch.group(2)!) ?? 0;
-        // viewBox 尺寸为正时按它计算显示比例。
-        if (width > 0 && height > 0) {
-          return _LocalImageData(bytes, width.round(), height.round(), isSvg: true);
+    try {
+      // EPUB 的 SVG 以 UTF-8 为主；容错解码避免单个坏字节让整张矢量图无法显示。
+      String text = utf8.decode(bytes, allowMalformed: true);
+      // 去掉可能存在的 BOM，XML 解析器要求文档以 < 或空白开始。
+      if (text.startsWith('\uFEFF')) text = text.substring(1);
+      final XmlDocument document = XmlDocument.parse(text);
+      final XmlElement root = document.rootElement;
+      // 只接受根元素是 svg（允许命名空间前缀），避免把任意 XML 当成矢量图。
+      if (root.name.local.toLowerCase() != 'svg') return null;
+      double width = _svgLength(root.getAttribute('width'));
+      double height = _svgLength(root.getAttribute('height'));
+      // width/height 缺失、是百分比或只有一方可用时，用 viewBox 的宽高作为显示比例。
+      if (width <= 0 || height <= 0) {
+        final List<double>? box = _svgViewBox(root.getAttribute('viewBox'));
+        if (box != null) {
+          width = box[0];
+          height = box[1];
         }
       }
       // 两者都拿不到时按 4:3 兜底，至少让图能显示出来。
-      return _LocalImageData(bytes, 4, 3, isSvg: true);
+      if (width <= 0 || height <= 0) {
+        width = 4;
+        height = 3;
+      }
+      return _LocalImageData(
+        bytes,
+        math.max(1, width.round()),
+        math.max(1, height.round()),
+        isSvg: true,
+      );
     } catch (_) {
-      // 不是合法 UTF-8 文本或格式异常时按解析失败处理。
+      // 不是合法 XML 或不是 SVG 时按解析失败处理，由外层降级为占位提示。
       return null;
     }
+  }
+
+  /// 读取 SVG 的绝对长度值：支持无单位数字与 px；百分比等相对单位返回 0 交给 viewBox。
+  double _svgLength(String? raw) {
+    final String value = (raw ?? '').trim();
+    // 空值无法确定尺寸，返回 0 表示未知。
+    if (value.isEmpty) return 0;
+    final String normalized = value.toLowerCase().endsWith('px')
+        ? value.substring(0, value.length - 2).trim()
+        : value;
+    // 带 %、em、pt 等相对单位的值不能直接当像素使用，返回 0 交给 viewBox。
+    if (RegExp(r'[a-z%]', caseSensitive: false).hasMatch(normalized)) return 0;
+    final double parsed = double.tryParse(normalized) ?? 0;
+    // 负数或 0 对 SVG 显示无意义，按未知处理。
+    return parsed > 0 ? parsed : 0;
+  }
+
+  /// 解析 viewBox 的宽高（第 3、4 个数）；格式不合法或尺寸非正时返回 null。
+  List<double>? _svgViewBox(String? raw) {
+    final List<String> parts = (raw ?? '')
+        .trim()
+        .split(RegExp(r'[\s,]+'))
+        .where((String part) => part.isNotEmpty)
+        .toList();
+    // viewBox 固定四个数；缺少或多余都按无法识别处理。
+    if (parts.length != 4) return null;
+    final double width = double.tryParse(parts[2]) ?? 0;
+    final double height = double.tryParse(parts[3]) ?? 0;
+    // viewBox 的宽高必须为正，否则回退到默认 4:3。
+    if (width <= 0 || height <= 0) return null;
+    return <double>[width, height];
   }
 
   // 图片自身拥有纵向Controller，只在State真正卸载时释放，横翻宿主不代为dispose。
@@ -1575,10 +1618,39 @@ class _EpubImagePageState extends State<_EpubImagePage> {
                               width: width,
                               height: height,
                               fit: BoxFit.fill,
+                              semanticsLabel: widget.block.imageAlt.isEmpty
+                                  ? '本地矢量插图'
+                                  : widget.block.imageAlt,
                               placeholderBuilder: (BuildContext context) =>
                                   const Center(
                                     child: CircularProgressIndicator(),
                                   ),
+                              imageBuilder:
+                                  (BuildContext context, Widget child) {
+                                    // SVG 成功解析后下一帧才上报已呈现，自动阅读据此继续翻页。
+                                    WidgetsBinding.instance.addPostFrameCallback(
+                                      (_) {
+                                        if (mounted &&
+                                            decodeRevision == _decodeRevision) {
+                                          _presented(!_loading);
+                                        }
+                                      },
+                                    );
+                                    return child;
+                                  },
+                              errorBuilder:
+                                  (
+                                    BuildContext context,
+                                    Object error,
+                                    StackTrace stack,
+                                  ) {
+                                    // 解析失败只作废当前这代图的呈现资格，并退回带原因的占位。
+                                    if (mounted &&
+                                        decodeRevision == _decodeRevision) {
+                                      _invalidateDecodedPresentation();
+                                    }
+                                    return _placeholder('无法解码图片：$error');
+                                  },
                             )
                           : Image.memory(
                         data.bytes,

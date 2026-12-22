@@ -44,6 +44,10 @@ IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
   MusicOverlayStyle.mini => Icons.picture_in_picture_alt_outlined,
   // 桌面歌词用歌词图标，强调以歌词为主。
   MusicOverlayStyle.lyrics => Icons.lyrics_outlined,
+  // 透明歌词只显示文字，用标题图标强调纯文字形态。
+  MusicOverlayStyle.transparent => Icons.text_fields,
+  // 状态栏歌词贴屏幕顶部显示，用置顶图标表达位置。
+  MusicOverlayStyle.statusBar => Icons.vertical_align_top,
 };
 // #endregion
 
@@ -685,7 +689,7 @@ class _LyricsPanel extends StatelessWidget {
 // #endregion
 
 // #region 悬浮窗设置卡片
-/// 悬浮窗设置卡片：二选一切换样式、显示/关闭按钮与当前状态说明。
+/// 悬浮窗设置卡片：切换多种样式、歌词行数、显示/关闭按钮与当前状态说明。
 class _OverlayPanel extends StatelessWidget {
   /// 构造悬浮设置卡片；控制器提供当前样式与显隐状态。
   const _OverlayPanel({
@@ -770,6 +774,37 @@ class _OverlayPanel extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
+            // 桌面歌词与透明歌词共用行数设置；其它样式不显示这个开关。
+            if (selected.supportsLineToggle) ...<Widget>[
+              const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Text('歌词显示行数', style: theme.textTheme.labelMedium),
+                  const SizedBox(width: 10),
+                  ChoiceChip(
+                    label: const Text('单行'),
+                    selected: controller.lyricsLines == 1,
+                    // 已选单行时不重复提交；切成单行后原生悬浮窗窗口会立即变矮。
+                    onSelected: (_) {
+                      if (controller.lyricsLines != 1) {
+                        unawaited(controller.setLyricsLines(1));
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    label: const Text('双行'),
+                    selected: controller.lyricsLines == 2,
+                    // 双行显示当前句与下一句；已是双行时不重复提交。
+                    onSelected: (_) {
+                      if (controller.lyricsLines != 2) {
+                        unawaited(controller.setLyricsLines(2));
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerLeft,
@@ -784,7 +819,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；桌面歌词请在歌曲菜单导入 .lrc / .txt / .qrc 歌词。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；歌词请先在歌曲菜单导入 .lrc / .txt / .qrc。单行/双行只作用于桌面歌词与透明歌词，状态栏歌词固定单行并贴在屏幕顶部。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),

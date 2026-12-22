@@ -874,7 +874,7 @@ class _BodyText {
     }
     // 排除标签：样式/脚本/表单等不是正文，图片只旁路记录位置。
     if (_excludedTags.contains(tag)) {
-      // 图片仍按旧规则不占正文；图文只旁路记录当前字符位置，SVG 只记不支持说明。
+      // 图片仍按旧规则不占正文；图文旁路记录字符位置，SVG 与内嵌矢量图由 recordImage 统一处理。
       if (tag == 'img' || tag == 'svg') rich?.recordImage(node, _buffer.length);
       return;
     }

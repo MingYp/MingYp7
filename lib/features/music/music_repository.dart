@@ -3,7 +3,8 @@
 // 职责：音乐媒体库的本地持久化与导入流程：复制音频到私有目录、调用原生检索标签与封面、
 //       保存用户导入的歌词、写入 music.db，以及删除歌曲时清理私有文件。
 // 对外入口：MusicRepository.loadTracks / importFile / saveLyrics / deleteTrack /
-//           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode。
+//           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode /
+//           loadLyricsLines / saveLyricsLines。
 // 取舍：导入后只引用应用自己的副本，卸载前一直保留，不依赖系统选择器的临时 URI；
 //       标签读取失败不阻断导入，用文件名兜底，避免一首坏标签让整批文件都失败。
 // ─────────────────────────────────────────────────────────────
@@ -162,6 +163,17 @@ class MusicRepository {
   /// 保存播放模式；下次进入音乐页或原生服务重建时继续沿用。
   static Future<void> savePlayMode(MusicPlayMode mode) =>
       _writePref('play_mode', mode.id);
+
+  /// 读取歌词显示行数；未保存过或值异常时默认双行。
+  static Future<int> loadLyricsLines() async {
+    final String? raw = await _readPref('lyrics_lines');
+    // 只认已保存的 1 行，其它值（含没保存过）统一回落双行，避免界面按 0 行渲染。
+    return raw == '1' ? 1 : 2;
+  }
+
+  /// 保存歌词显示行数；只接受 1 或 2，其它值归一为双行。
+  static Future<void> saveLyricsLines(int lines) =>
+      _writePref('lyrics_lines', lines == 1 ? '1' : '2');
 
   /// 应用私有音乐目录；不存在时递归创建。
   static Future<Directory> _musicDirectory() async {

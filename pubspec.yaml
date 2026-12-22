@@ -4,7 +4,7 @@ name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
 # 沿用0.2.9版本名，构建63承载统一查找、资料整理、报表与输入助手这批升级。
-version: 0.3.0+117
+version: 0.3.0+119
 
 environment:
   sdk: ^3.13.3
