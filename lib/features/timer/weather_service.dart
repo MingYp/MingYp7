@@ -33,6 +33,29 @@ class WeatherDay {
   final double maximum;
 }
 
+/// 单小时预报完整记录，字段直接对应 Open-Meteo 小时序列。
+class WeatherHour {
+  /// 保存完整逐小时指标，避免界面层自行猜测缺失的雨雪或风况数据。
+  const WeatherHour({
+    required this.time,
+    required this.code,
+    required this.temperature,
+    required this.precipitationProbability,
+    required this.rain,
+    required this.snowfall,
+    required this.windSpeed,
+    required this.windDirection,
+  });
+  final DateTime time;
+  final int code;
+  final double temperature;
+  final int precipitationProbability;
+  final double rain;
+  final double snowfall;
+  final double windSpeed;
+  final int windDirection;
+}
+
 /// 使用短连接超时和响应校验，网络失败交给调用方展示重试入口。
 abstract final class WeatherService {
   /// 按城市名搜索最多五个候选项，用户选择后才请求天气坐标。
@@ -116,6 +139,57 @@ abstract final class WeatherService {
       );
     } finally {
       // 预报只在用户进入日历时请求，不启动后台轮询。
+      client.close(force: true);
+    }
+  }
+
+  /// 拉取八天逐小时天气，满足展开详情中的天气、雨雪和风况信息。
+  static Future<List<WeatherHour>> hourly(WeatherPlace place) async {
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final Uri uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
+        'latitude': '${place.latitude}', 'longitude': '${place.longitude}',
+        'hourly': 'weather_code,temperature_2m,precipitation_probability,rain,snowfall,wind_speed_10m,wind_direction_10m',
+        'timezone': 'auto', 'forecast_days': '8',
+      });
+      final HttpClientRequest request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 10));
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
+      // 非成功响应不解析空结构，让页面明确进入天气不可用状态。
+      if (response.statusCode != 200) throw const HttpException('逐小时天气暂不可用');
+      final Map<String, dynamic> body = jsonDecode(
+        await utf8.decoder.bind(response).join(),
+      ) as Map<String, dynamic>;
+      final Map<String, dynamic> hourly = body['hourly'] as Map<String, dynamic>;
+      final List<dynamic> times = hourly['time'] as List<dynamic>;
+      final List<dynamic> codes = hourly['weather_code'] as List<dynamic>;
+      final List<dynamic> temperatures = hourly['temperature_2m'] as List<dynamic>;
+      final List<dynamic> probabilities = hourly['precipitation_probability'] as List<dynamic>;
+      final List<dynamic> rain = hourly['rain'] as List<dynamic>;
+      final List<dynamic> snow = hourly['snowfall'] as List<dynamic>;
+      final List<dynamic> speeds = hourly['wind_speed_10m'] as List<dynamic>;
+      final List<dynamic> directions = hourly['wind_direction_10m'] as List<dynamic>;
+      // 服务按同一小时索引并列返回各指标，因此直接组成不可变长度快照。
+      return List<WeatherHour>.generate(
+        times.length,
+        (int i) => WeatherHour(
+          time: DateTime.parse(times[i] as String),
+          code: (codes[i] as num).toInt(),
+          temperature: (temperatures[i] as num).toDouble(),
+          precipitationProbability: (probabilities[i] as num).toInt(),
+          rain: (rain[i] as num).toDouble(),
+          snowfall: (snow[i] as num).toDouble(),
+          windSpeed: (speeds[i] as num).toDouble(),
+          windDirection: (directions[i] as num).toInt(),
+        ),
+        growable: false,
+      );
+    } finally {
+      // 单次请求结束即释放连接，避免日历页面长期持有网络资源。
       client.close(force: true);
     }
   }

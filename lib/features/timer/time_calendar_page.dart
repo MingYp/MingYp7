@@ -75,8 +75,12 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   List<TableDoc> _tableDocs = const <TableDoc>[];
   WeatherPlace? _weatherPlace;
   List<WeatherDay> _weatherDays = const <WeatherDay>[];
+  // 单独缓存逐小时数据，让展开详情无需再次触发网络请求。
+  List<WeatherHour> _weatherHours = const <WeatherHour>[];
   String? _weatherError;
   bool _weatherLoading = false;
+  // 天气详情默认收起，避免占用日历首屏；用户展开后持续显示到主动收起。
+  bool _weatherExpanded = false;
 
   /// 恢复已选城市并读取短期预报，天气失败不影响日历内容。
   Future<void> _loadWeather() async {
@@ -91,10 +95,12 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
         region: parts.length > 3 ? parts[3] : '',
       );
       final List<WeatherDay> days = await WeatherService.forecast(place);
+      final List<WeatherHour> hours = await WeatherService.hourly(place);
       if (!mounted) return;
       setState(() {
         _weatherPlace = place;
         _weatherDays = days;
+        _weatherHours = hours;
         _weatherError = null;
       });
     } catch (_) {
@@ -508,9 +514,32 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
             ),
             if (_weatherLoading) const LinearProgressIndicator(minHeight: 2),
             if (day != null)
-              Text(
-                '${weatherDescription(day.code)} · ${day.minimum.round()}～${day.maximum.round()}°C',
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                // 详情由用户按需展开，避免逐时信息挤占原有日历内容。
+                onTap: () => setState(() => _weatherExpanded = !_weatherExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '${weatherDescription(day.code)} · ${day.minimum.round()}～${day.maximum.round()}°C',
+                        ),
+                      ),
+                      Icon(_weatherExpanded ? Icons.expand_less : Icons.expand_more),
+                    ],
+                  ),
+                ),
               ),
+            // 展开时按所选日期列出完整小时指标，缺失数据不伪造为零值。
+            if (day != null && _weatherExpanded)
+              ..._weatherHours.where((WeatherHour hour) => hour.time.year == _selected.year && hour.time.month == _selected.month && hour.time.day == _selected.day).map((WeatherHour hour) => ListTile(
+                dense: true,
+                leading: Text('${hour.time.hour.toString().padLeft(2, '0')}:00'),
+                title: Text('${weatherDescription(hour.code)} · ${hour.temperature.round()}°C · 降水 ${hour.precipitationProbability}%'),
+                subtitle: Text('雨 ${hour.rain.toStringAsFixed(1)} mm · 雪 ${hour.snowfall.toStringAsFixed(1)} cm · 风 ${hour.windSpeed.toStringAsFixed(1)} km/h，${hour.windDirection}°'),
+              )),
             if (_weatherPlace != null && day == null)
               Text(_weatherError ?? '所选日期暂无预报（仅提供未来八天）'),
             if (_weatherPlace == null) const Text('搜索城市或主动使用当前位置查看未来八天预报。'),
