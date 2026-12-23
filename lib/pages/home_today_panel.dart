@@ -8,8 +8,11 @@
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import '../features/timer/timer_prefs.dart';
 
 import '../features/checkin/checkin_page.dart';
 import '../features/checkin/checkin_repository.dart';
@@ -55,6 +58,8 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
   Timer? _ticker;
   bool _reloading = false;
   int _generation = 0;
+  Set<String> _hidden = <String>{};
+  List<String> _custom = <String>[];
 
   /// 首帧前挂上生命周期监听、订阅计时变化并读取摘要。
   @override
@@ -62,12 +67,118 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     TimerClient.instance.addListener(_onTimerChanged);
+    unawaited(_loadTodayPrefs());
     unawaited(_load());
     // 面板只在首页可见时每秒刷新倒计时数字，不写业务数据。
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       // 有运行中的倒计时才需要逐秒重绘，避免无意义的每秒重建首页。
       if (mounted && _countdown != null) setState(() {});
     });
+  }
+
+  /// 读取首页摘要显示开关和当天自定义事项，设置失败时沿用默认展示。
+  Future<void> _loadTodayPrefs() async {
+    try {
+      final String? hiddenRaw = await TimerPrefsRepository.read(
+        'home_today_hidden',
+      );
+      final String? customRaw = await TimerPrefsRepository.read(
+        'home_today_${ledgerDateKey(DateTime.now())}',
+      );
+      if (!mounted) return;
+      setState(() {
+        _hidden = hiddenRaw == null
+            ? <String>{}
+            : (jsonDecode(hiddenRaw) as List<dynamic>).cast<String>().toSet();
+        _custom = customRaw == null
+            ? <String>[]
+            : (jsonDecode(customRaw) as List<dynamic>).cast<String>();
+      });
+    } catch (_) {
+      // 设置损坏时不隐藏原有摘要，避免用户误以为业务数据丢失。
+    }
+  }
+
+  /// 以勾选列表隐藏或恢复五项摘要，未选择的项目仍保留原入口。
+  Future<void> _editTodayItems() async {
+    final Set<String> all = <String>{'今日待签', '今日课程', '最近倒计时', '今日支出', '续读'};
+    final Set<String>? result = await showDialog<Set<String>>(
+      context: context,
+      builder: (BuildContext context) {
+        final Set<String> selected = all.difference(_hidden);
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter update) => AlertDialog(
+            title: const Text('今日显示项目'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: all
+                  .map(
+                    (String title) => CheckboxListTile(
+                      title: Text(title),
+                      value: selected.contains(title),
+                      onChanged: (bool? value) => update(() {
+                        if (value == true) {
+                          selected.add(title);
+                        } else {
+                          selected.remove(title);
+                        }
+                      }),
+                    ),
+                  )
+                  .toList(),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.pop(context, selected),
+                child: const Text('保存'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (result == null) return;
+    final Set<String> hidden = all.difference(result);
+    await TimerPrefsRepository.write(
+      'home_today_hidden',
+      jsonEncode(hidden.toList()),
+    );
+    if (mounted) setState(() => _hidden = hidden);
+  }
+
+  /// 新增当天自定义文字事项；日期键隔离内容，跨日自动显示新一天的清单。
+  Future<void> _addCustomItem() async {
+    final TextEditingController controller = TextEditingController();
+    final String? value = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('新增今日事项'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 100,
+          decoration: const InputDecoration(hintText: '输入事项'),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || value.isEmpty) return;
+    final List<String> next = <String>[..._custom, value];
+    await TimerPrefsRepository.write(
+      'home_today_${ledgerDateKey(DateTime.now())}',
+      jsonEncode(next),
+    );
+    if (mounted) setState(() => _custom = next);
   }
 
   /// 面板卸载时摘掉监听与计时器，释放资源。
@@ -117,12 +228,14 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
       final DateTime now = DateTime.now();
       final String todayKey = ledgerDateKey(now);
       // 四路只读查询并行：待签、今日流水、最近阅读书籍与课程表列表。
-      final List<Object?> results = await Future.wait<Object?>(<Future<Object?>>[
-        CheckinRepository.loadEntries(),
-        LedgerRepository.loadWindow(from: todayKey, to: todayKey),
-        EbookRepository.findLastReadBookId(),
-        TableRepository.list(),
-      ]);
+      final List<Object?> results = await Future.wait<Object?>(
+        <Future<Object?>>[
+          CheckinRepository.loadEntries(),
+          LedgerRepository.loadWindow(from: todayKey, to: todayKey),
+          EbookRepository.findLastReadBookId(),
+          TableRepository.list(),
+        ],
+      );
       // 等待期间可能已有更新的刷新或面板已卸载，旧结果直接丢弃。
       if (!mounted || generation != _generation) return;
       final List<CheckinEntry> entries = results[0]! as List<CheckinEntry>;
@@ -170,9 +283,8 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
 
   /// 打开目标工具页并等其返回后刷新摘要，保证首页反映刚做的操作。
   Future<void> _open(Widget Function() builder) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => builder()),
-    );
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute<void>(builder: (_) => builder()));
     // 返回首页后刷新一次；页面已卸载则不再请求。
     if (mounted) unawaited(_load());
   }
@@ -220,7 +332,8 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
       coursesText = _loading ? '正在读取…' : '今天没有课';
     } else {
       final List<TodayScheduleEntry> first = _todayCourses.first.entries;
-      coursesText = '${first.take(4).map((TodayScheduleEntry e) => '${e.periodLabel} ${e.name}${e.location.isEmpty ? '' : '（${e.location}）'}').join('；')}'
+      coursesText =
+          '${first.take(4).map((TodayScheduleEntry e) => '${e.periodLabel} ${e.name}${e.location.isEmpty ? '' : '（${e.location}）'}').join('；')}'
           '${first.length > 4 ? ' 等 ${first.length} 节' : ''}'
           '${_todayCourses.length > 1 ? ' · 另有 ${_todayCourses.length - 1} 张课程表有课' : ''}';
     }
@@ -232,13 +345,21 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
             padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
             child: Row(
               children: <Widget>[
-                Expanded(
-                  child: Text('今日', style: theme.textTheme.titleMedium),
-                ),
+                Expanded(child: Text('今日', style: theme.textTheme.titleMedium)),
                 IconButton(
                   tooltip: '刷新今日摘要',
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh, size: 20),
+                ),
+                IconButton(
+                  tooltip: '管理显示项目',
+                  onPressed: _editTodayItems,
+                  icon: const Icon(Icons.tune),
+                ),
+                IconButton(
+                  tooltip: '新增今日事项',
+                  onPressed: _addCustomItem,
+                  icon: const Icon(Icons.add),
                 ),
               ],
             ),
@@ -266,47 +387,71 @@ class _HomeTodayPanelState extends State<HomeTodayPanel>
                 ],
               ),
             ),
-          _summaryTile(
-            icon: Icons.check_circle_outline,
-            title: '今日待签',
-            value: checkinText,
-            onTap: () => _open(() => const CheckinPage()),
-          ),
-          const Divider(height: 1),
-          // 今日课程来自所有课程表的当前教学周；点击打开第一张有课表的对应课程表页。
-          _summaryTile(
-            icon: Icons.calendar_today_outlined,
-            title: '今日课程',
-            value: coursesText,
-            onTap: _todayCourses.isEmpty
-                ? () => _open(() => const TablePage())
-                : () => _open(() => TableSchedulePage(doc: _todayCourses.first.doc)),
-          ),
-          const Divider(height: 1),
-          _summaryTile(
-            icon: Icons.hourglass_bottom_outlined,
-            title: '最近倒计时',
-            value: countdownText,
-            onTap: () => _open(
-              () => const TimerPage(initialTab: TimeToolTab.countdown),
+          if (!_hidden.contains('今日待签'))
+            _summaryTile(
+              icon: Icons.check_circle_outline,
+              title: '今日待签',
+              value: checkinText,
+              onTap: () => _open(() => const CheckinPage()),
             ),
-          ),
-          const Divider(height: 1),
-          _summaryTile(
-            icon: Icons.payments_outlined,
-            title: '今日支出',
-            value: expenseText,
-            onTap: () => _open(() => const LedgerPage()),
-          ),
-          const Divider(height: 1),
-          _summaryTile(
-            icon: Icons.menu_book_outlined,
-            title: '续读',
-            value: bookText,
-            onTap: _lastBookId == null
-                ? () => _open(() => const EbookPage())
-                : () => _open(() => ReaderPage(bookId: _lastBookId!)),
-          ),
+          if (!_hidden.contains('今日课程')) const Divider(height: 1),
+          // 今日课程来自所有课程表的当前教学周；点击打开第一张有课表的对应课程表页。
+          if (!_hidden.contains('今日课程'))
+            _summaryTile(
+              icon: Icons.calendar_today_outlined,
+              title: '今日课程',
+              value: coursesText,
+              onTap: _todayCourses.isEmpty
+                  ? () => _open(() => const TablePage())
+                  : () => _open(
+                      () => TableSchedulePage(doc: _todayCourses.first.doc),
+                    ),
+            ),
+          if (!_hidden.contains('最近倒计时')) const Divider(height: 1),
+          if (!_hidden.contains('最近倒计时'))
+            _summaryTile(
+              icon: Icons.hourglass_bottom_outlined,
+              title: '最近倒计时',
+              value: countdownText,
+              onTap: () => _open(
+                () => const TimerPage(initialTab: TimeToolTab.countdown),
+              ),
+            ),
+          if (!_hidden.contains('今日支出')) const Divider(height: 1),
+          if (!_hidden.contains('今日支出'))
+            _summaryTile(
+              icon: Icons.payments_outlined,
+              title: '今日支出',
+              value: expenseText,
+              onTap: () => _open(() => const LedgerPage()),
+            ),
+          if (!_hidden.contains('续读')) const Divider(height: 1),
+          if (!_hidden.contains('续读'))
+            _summaryTile(
+              icon: Icons.menu_book_outlined,
+              title: '续读',
+              value: bookText,
+              onTap: _lastBookId == null
+                  ? () => _open(() => const EbookPage())
+                  : () => _open(() => ReaderPage(bookId: _lastBookId!)),
+            ),
+          for (final String item in _custom)
+            ListTile(
+              title: Text(item),
+              trailing: IconButton(
+                tooltip: '移除事项',
+                icon: const Icon(Icons.close),
+                onPressed: () async {
+                  final List<String> next = List<String>.of(_custom)
+                    ..remove(item);
+                  await TimerPrefsRepository.write(
+                    'home_today_${ledgerDateKey(DateTime.now())}',
+                    jsonEncode(next),
+                  );
+                  if (mounted) setState(() => _custom = next);
+                },
+              ),
+            ),
         ],
       ),
     );

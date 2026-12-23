@@ -3,6 +3,8 @@
          此处为 main（正式包）补上：此前正式包没有任何联网权限，编译能过但一打开网页就会失败，
          这种漏配只能靠运行验证发现（见 HANDOFF.md 技术结论 3）。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 天气只在用户主动点按定位时读取粗略位置，手动选城不需要此权限。 -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <!-- 保留计时器既有两种精确闹钟权限，新闹钟同样读取 AlarmManager 的真实授权；
          声明权限不代表所有系统都允许精确投递，不降级为不精确闹钟或承诺强停/关机可用。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>

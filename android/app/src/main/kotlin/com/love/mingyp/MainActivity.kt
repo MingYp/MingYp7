@@ -9,6 +9,10 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -18,6 +22,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 /**
  * 职责：主 Flutter 页面的 Android 入口，注册各模块平台桥并托管闹钟的有条件锁屏窗口。
@@ -114,6 +120,19 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+        // 天气定位只响应用户点击，由系统运行时授权控制粗略位置读取。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.love.mingyp/weather_location").setMethodCallHandler { call, result ->
+            if (call.method != "current") { result.notImplemented(); return@setMethodCallHandler }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 7314)
+                result.error("permission_denied", "请允许粗略定位后重试", null)
+                return@setMethodCallHandler
+            }
+            val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+            val location: Location? = manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) ?: manager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+            if (location == null) result.error("location_unavailable", "暂时无法获取位置", null)
+            else result.success(mapOf("name" to "当前位置", "latitude" to location.latitude, "longitude" to location.longitude, "region" to ""))
         }
         // 阅读屏幕常亮：只改当前窗口的 FLAG_KEEP_SCREEN_ON，不申请权限、不改系统设置。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.love.mingyp/keep_awake")

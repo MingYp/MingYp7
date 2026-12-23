@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'alarm_controller.dart';
 import 'alarm_domain.dart';
@@ -20,6 +21,7 @@ import 'teaching_week_domain.dart';
 import 'time_calendar_domain.dart';
 import 'timer_prefs.dart';
 import 'timer_holiday_domain.dart';
+import 'weather_service.dart';
 import '../table/table_domain.dart';
 import '../table/table_repository.dart';
 import '../table/table_today_domain.dart';
@@ -71,6 +73,136 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   DateTime? _semesterStart;
   // 课程表只读快照：日历选中日据此显示当天课程，不修改任何表格数据。
   List<TableDoc> _tableDocs = const <TableDoc>[];
+  WeatherPlace? _weatherPlace;
+  List<WeatherDay> _weatherDays = const <WeatherDay>[];
+  String? _weatherError;
+  bool _weatherLoading = false;
+
+  /// 恢复已选城市并读取短期预报，天气失败不影响日历内容。
+  Future<void> _loadWeather() async {
+    try {
+      final String? raw = await TimerPrefsRepository.read('weather_place');
+      if (raw == null || raw.isEmpty) return;
+      final List<String> parts = raw.split('|');
+      final WeatherPlace place = WeatherPlace(
+        name: parts[0],
+        latitude: double.parse(parts[1]),
+        longitude: double.parse(parts[2]),
+        region: parts.length > 3 ? parts[3] : '',
+      );
+      final List<WeatherDay> days = await WeatherService.forecast(place);
+      if (!mounted) return;
+      setState(() {
+        _weatherPlace = place;
+        _weatherDays = days;
+        _weatherError = null;
+      });
+    } catch (_) {
+      // 偏好或网络失效时保留日历，天气卡显示独立重试状态。
+      if (mounted) setState(() => _weatherError = '天气暂不可用');
+    }
+  }
+
+  /// 手动搜索城市并在用户选定候选后保存坐标。
+  Future<void> _chooseWeatherPlace() async {
+    final TextEditingController query = TextEditingController();
+    List<WeatherPlace> found = const <WeatherPlace>[];
+    String? error;
+    final WeatherPlace? selected = await showDialog<WeatherPlace>(
+      context: context,
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter update) => AlertDialog(
+          title: const Text('选择天气城市'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                TextField(
+                  controller: query,
+                  decoration: const InputDecoration(labelText: '搜索城市'),
+                ),
+                if (error != null) Text(error!),
+                for (final WeatherPlace place in found)
+                  ListTile(
+                    title: Text(place.name),
+                    subtitle: Text(place.region),
+                    onTap: () => Navigator.pop(dialogContext, place),
+                  ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () async {
+                try {
+                  final List<WeatherPlace> result = await WeatherService.search(
+                    query.text,
+                  );
+                  update(() {
+                    found = result;
+                    error = result.isEmpty ? '没有匹配城市' : null;
+                  });
+                } catch (_) {
+                  update(() => error = '搜索失败，请重试');
+                }
+              },
+              child: const Text('搜索'),
+            ),
+          ],
+        ),
+      ),
+    );
+    query.dispose();
+    if (selected == null) return;
+    // 先保存明确选择的地点，再请求预报，确保下次打开仍沿用该城市。
+    final String value =
+        '${selected.name}|${selected.latitude}|${selected.longitude}|${selected.region}';
+    await TimerPrefsRepository.write('weather_place', value);
+    if (!mounted) return;
+    setState(() {
+      _weatherPlace = selected;
+      _weatherLoading = true;
+      _weatherError = null;
+    });
+    await _loadWeather();
+    if (mounted) setState(() => _weatherLoading = false);
+  }
+
+  /// 用户主动点击时读取设备坐标；权限拒绝或定位失败不会阻断手动选城。
+  Future<void> _useDeviceLocation() async {
+    try {
+      final Map<Object?, Object?>? result = await const MethodChannel(
+        'com.love.mingyp/weather_location',
+      ).invokeMapMethod<Object?, Object?>('current');
+      if (result == null) throw StateError('没有定位结果');
+      final WeatherPlace place = WeatherPlace(
+        name: result['name'] as String? ?? '当前位置',
+        latitude: (result['latitude'] as num).toDouble(),
+        longitude: (result['longitude'] as num).toDouble(),
+        region: result['region'] as String? ?? '',
+      );
+      await TimerPrefsRepository.write(
+        'weather_place',
+        '${place.name}|${place.latitude}|${place.longitude}|${place.region}',
+      );
+      if (!mounted) return;
+      setState(() {
+        _weatherPlace = place;
+        _weatherLoading = true;
+        _weatherError = null;
+      });
+      await _loadWeather();
+      if (mounted) setState(() => _weatherLoading = false);
+    } catch (_) {
+      // 定位失败只提示本次失败，用户仍可手动搜索城市。
+      // 页面仍在前台时解释失败原因；卸载后不再触碰界面状态。
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('定位失败或未授权，可手动选择城市')));
+      }
+    }
+  }
 
   /// 记忆表单返回时只作废月历聚合，不改变当前日或重新安排闹钟。
   void _memoryChanged() {
@@ -94,6 +226,7 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     unawaited(_readPlans());
     unawaited(_loadSemesterStart());
     unawaited(_loadTables());
+    unawaited(_loadWeather());
     // 午夜、过期或系统改时只改变显示；定时回调不碰数据库和系统提醒。
     _dateTicker = Timer.periodic(const Duration(seconds: 20), (_) {
       // 只有页面仍挂载、处于日历标签且在前台时才刷新显示。
@@ -109,7 +242,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
 
   /// 读取全部课程表快照（只读）；失败时保持空列表，不阻断日历其他内容。
   Future<void> _loadTables() async {
-    try { // 课程表读不到只影响「当天课程」区块，不应影响闹钟/农历显示
+    try {
+      // 课程表读不到只影响「当天课程」区块，不应影响闹钟/农历显示
       final List<TableDoc> docs = await TableRepository.list();
       // 读取期间页面可能已关闭，此时不再更新 State。
       if (!mounted) return;
@@ -132,7 +266,7 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
         // 日期文本损坏时按未设置处理，不让日历打不开。
         try {
           start = parseDateKey(raw);
-        // 解析失败时把开学日期保持为空，页面回到未设置入口。
+          // 解析失败时把开学日期保持为空，页面回到未设置入口。
         } on FormatException {
           start = null;
         }
@@ -168,9 +302,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     } catch (_) {
       // 保存失败时保留原设置并提示用户稍后重试。
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('保存开学日期失败，请稍后重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('保存开学日期失败，请稍后重试')));
     }
   }
 
@@ -183,15 +316,13 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
       if (!mounted) return;
       // 清除成功后移除开学日期，教学周入口回到未设置状态。
       setState(() => _semesterStart = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已清除教学周设置')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已清除教学周设置')));
     } catch (_) {
       // 清除失败时保留原设置并提示用户稍后重试。
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('清除教学周设置失败，请稍后重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('清除教学周设置失败，请稍后重试')));
     }
   }
 
@@ -201,7 +332,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   @override
   void didUpdateWidget(covariant TimeCalendarPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.active && !oldWidget.active) { // 仅从非激活切换到激活时重读计划与课表
+    if (widget.active && !oldWidget.active) {
+      // 仅从非激活切换到激活时重读计划与课表
       unawaited(_readPlans());
       // 回到日历标签时重读课程表，避免在表格页修改课表后日历仍显示旧课程。
       unawaited(_loadTables());
@@ -211,7 +343,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   /// 回到前台且正在日历页时重新读计划。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && widget.active) { // 回到前台且日历激活时刷新数据
+    if (state == AppLifecycleState.resumed && widget.active) {
+      // 回到前台且日历激活时刷新数据
       unawaited(_readPlans());
       // 应用回到前台时刷新课程表快照，保证当天课程与开学日期变化及时反映。
       unawaited(_loadTables());
@@ -322,6 +455,7 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               ),
             ),
             const SizedBox(height: 10),
+            _buildWeatherCard(),
             _buildDay(plans[_selected] ?? const <CalendarAlarmPlan>[]),
             const Divider(height: 24),
             // 时间只投影记忆原始数据，设定和纠错由记忆自己的页面处理。
@@ -329,6 +463,60 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               date: _selected,
               active: widget.active,
               onChanged: _memoryChanged,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 展示所选日的预报与城市入口，天气不可用时保留日历并允许重试。
+  Widget _buildWeatherCard() {
+    final WeatherDay? day = _weatherDays
+        .where(
+          (WeatherDay item) =>
+              item.date.year == _selected.year &&
+              item.date.month == _selected.month &&
+              item.date.day == _selected.day,
+        )
+        .firstOrNull;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '天气 · ${_weatherPlace?.name ?? '未选择城市'}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  tooltip: '搜索城市',
+                  onPressed: _chooseWeatherPlace,
+                  icon: const Icon(Icons.search),
+                ),
+                IconButton(
+                  tooltip: '使用当前位置',
+                  onPressed: _useDeviceLocation,
+                  icon: const Icon(Icons.my_location),
+                ),
+              ],
+            ),
+            if (_weatherLoading) const LinearProgressIndicator(minHeight: 2),
+            if (day != null)
+              Text(
+                '${weatherDescription(day.code)} · ${day.minimum.round()}～${day.maximum.round()}°C',
+              ),
+            if (_weatherPlace != null && day == null)
+              Text(_weatherError ?? '所选日期暂无预报（仅提供未来八天）'),
+            if (_weatherPlace == null) const Text('搜索城市或主动使用当前位置查看未来八天预报。'),
+            const Text(
+              '天气数据：Open-Meteo · 非商业免费服务',
+              style: TextStyle(fontSize: 12),
             ),
           ],
         ),
@@ -349,7 +537,9 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     // 今天的上班/休息状态：法定节假日与调休优先于普通周末/工作日判断。
     final DayHolidayInfo? todayHoliday = holidayOn(today);
     final String todayStatus = todayHoliday != null
-        ? (todayHoliday.isWorkday ? '调休上班 · ${todayHoliday.name}' : '法定放假 · ${todayHoliday.name}')
+        ? (todayHoliday.isWorkday
+              ? '调休上班 · ${todayHoliday.name}'
+              : '法定放假 · ${todayHoliday.name}')
         : (today.weekday >= 6 ? '周末休息' : '工作日上班');
     // 整块用一张 Card（含导航、星期行与日期网格），随外层一起滚动。
     return Card(
@@ -515,8 +705,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     final LunarDate? lunar = toLunar(_selected);
     final DayHolidayInfo? selectedHoliday = holidayOn(_selected);
     // 所选日期当天各课程表的课程分组：按教学周、单双周与星期列计算。
-    final List<({TableDoc doc, List<TodayScheduleEntry> entries})> selectedCourses =
-        todayScheduleGroups(_tableDocs, _selected);
+    final List<({TableDoc doc, List<TodayScheduleEntry> entries})>
+    selectedCourses = todayScheduleGroups(_tableDocs, _selected);
     final List<String> tags = <String>[
       if (lunar?.festival != null) lunar!.festival!, // 有农历节日才加入标签
       if (lunar?.solarTerm != null) lunar!.solarTerm!, // 有节气时追加节气标签
@@ -576,7 +766,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               )
             else
               // 逐张有课的课程表列出当天课程与所在教学周。
-              for (final ({TableDoc doc, List<TodayScheduleEntry> entries}) group
+              for (final ({TableDoc doc, List<TodayScheduleEntry> entries})
+                  group
                   in selectedCourses)
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
@@ -593,11 +784,13 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             const SizedBox(height: 8),
-            if (_snapshot != null) ...<Widget>[ // 有已保存计划快照时展示明细
+            if (_snapshot != null) ...<Widget>[
+              // 有已保存计划快照时展示明细
               if (plans.isEmpty) // 当天没有计划时给出空态提示
                 const Text('这天没有已安排的闹钟或稍后提醒。')
               else
-                for (final CalendarAlarmPlan plan in plans) _planTile(plan), // 逐条展示当天闹钟计划
+                for (final CalendarAlarmPlan plan in plans)
+                  _planTile(plan), // 逐条展示当天闹钟计划
               if (uncertain && plans.isNotEmpty) // 权限或同步状态不确定时仅提示，不保证送达
                 const Padding(
                   padding: EdgeInsets.only(top: 6),
@@ -735,18 +928,22 @@ class _CalendarCell extends StatelessWidget {
                         children: <Widget>[
                           Text(
                             '${day.day}',
-                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                              color: foreground,
-                              fontWeight: today || selected
-                                  ? FontWeight.w700
-                                  : null,
-                            ),
+                            style: Theme.of(context).textTheme.bodyLarge
+                                ?.copyWith(
+                                  color: foreground,
+                                  fontWeight: today || selected
+                                      ? FontWeight.w700
+                                      : null,
+                                ),
                           ),
                           // 只有法定节假日或调休上班日才显示徽标，普通日期不占额外空间。
                           if (holidayLabel != null)
                             Container(
                               margin: const EdgeInsets.only(left: 2),
-                              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 2,
+                                vertical: 1,
+                              ),
                               decoration: BoxDecoration(
                                 color: holidayWork
                                     ? Colors.deepOrange.shade400
