@@ -398,6 +398,64 @@ internal object MusicHost {
         overlay?.takeIf { it.ready }?.channel?.invokeMethod("error", message)
     }
 
+    /** 在线队列遇到未解析地址的曲目时请求 Dart 取链；主界面未连接时返回 false 供原生兜底。 */
+    fun onOnlineTrackNeeded(
+        index: Int,
+        path: String,
+        title: String,
+        positionMs: Long,
+        autoplay: Boolean,
+    ): Boolean {
+        val channel = ui?.takeIf { it.attached }?.channel ?: return false
+        // 通道推送异常只记录日志并返回未送达，避免阻塞 MediaPlayer 主线程状态机。
+        return try {
+            channel.invokeMethod(
+                "onlineTrackNeeded",
+                mapOf(
+                    "index" to index,
+                    "path" to path,
+                    "title" to title,
+                    "positionMs" to positionMs,
+                    "autoplay" to autoplay,
+                ),
+            )
+            true
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "发送在线取链请求失败", error)
+            false
+        }
+    }
+
+    /** 在线流播放失败时通知 Dart 重取地址或跳下一首；返回 false 表示主界面未接收。 */
+    fun onOnlinePlayError(
+        index: Int,
+        path: String,
+        title: String,
+        positionMs: Long,
+        what: Int,
+        extra: Int,
+    ): Boolean {
+        val channel = ui?.takeIf { it.attached }?.channel ?: return false
+        // 通知失败只记录日志并返回 false，由服务自身决定兜底停止策略。
+        return try {
+            channel.invokeMethod(
+                "onlinePlayError",
+                mapOf(
+                    "index" to index,
+                    "path" to path,
+                    "title" to title,
+                    "positionMs" to positionMs,
+                    "what" to what,
+                    "extra" to extra,
+                ),
+            )
+            true
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "发送在线播放错误失败", error)
+            false
+        }
+    }
+
     /** 向一个通道发送状态；发送失败只记日志，不打断另一个窗口。 */
     private fun sendState(channel: MethodChannel, state: Map<String, Any?>) {
         // 向某个已连接界面推送状态，单个通道异常不能影响另一个界面。

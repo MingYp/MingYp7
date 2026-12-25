@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：本地音乐播放的原生前台服务与 MediaSession：MediaPlayer 播放、队列与模式、
+// 职责：本地与在线音乐播放的原生前台服务与 MediaSession：MediaPlayer 播放（支持 URL 与请求头）、队列与模式、
 //       音频焦点/耳机拔出暂停、媒体通知与锁屏控制、播放进度快照广播。
 // 入口：MusicHost 的播放命令与通知/媒体键 Intent；服务启动后先进入 mediaPlayback 前台。
 // 取舍：队列与播放状态只活在服务内，Dart 界面只是镜像；离开页面、锁屏或划走任务
@@ -27,6 +27,7 @@ import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -63,7 +64,7 @@ class MusicPlaybackService : Service() {
         }
     }
 
-    /** 原生队列条目；只保存播放与展示所需字段，不接触数据库。 */
+    /** 原生队列条目；path 为稳定标识（在线歌用 qq://songmid），playUrl 为实际拉流地址。 */
     private data class TrackInfo(
         val path: String,
         val title: String,
@@ -72,8 +73,11 @@ class MusicPlaybackService : Service() {
         val durationMs: Long,
         val coverPath: String?,
         val lrc: String?,
+        val source: String = "local",
+        val playUrl: String? = null,
+        val headers: Map<String, String> = emptyMap(),
     ) {
-        /** 推给 Dart 的歌曲快照；lrc 正文只在切换歌曲时携带。 */
+        /** 推给 Dart 的歌曲快照；不携带 playUrl/headers，避免临时链接和请求头在快照里扩散。 */
         fun toMap(): Map<String, Any?> = mapOf(
             "path" to path,
             "title" to title,
@@ -82,6 +86,7 @@ class MusicPlaybackService : Service() {
             "durationMs" to durationMs,
             "coverPath" to coverPath,
             "lrc" to lrc,
+            "source" to source,
         )
     }
 
@@ -263,6 +268,10 @@ class MusicPlaybackService : Service() {
             "seek" -> seekTo((arguments["positionMs"] as? Number)?.toLong() ?: 0L)
             // setMode：切换顺序/循环/随机模式，不重启当前歌曲。
             "setMode" -> setMode(arguments["mode"] as? String)
+            // replaceOnlineStream：Dart 取到在线地址或重取成功后替换当前流并从指定进度续播。
+            "replaceOnlineStream" -> replaceOnlineStream(arguments)
+            // updateTrackMeta：在线歌词或封面异步就绪后更新队列项展示字段，不打断播放。
+            "updateTrackMeta" -> updateTrackMeta(arguments)
             // stop：清空队列、结束前台并停止服务。
             "stop" -> stopPlayback(stopService = true)
             // 未知命令直接抛错，由宿主转成可读消息而不是静默忽略。
@@ -314,14 +323,14 @@ class MusicPlaybackService : Service() {
         startTrack(requestedIndex, autoplay = true)
     }
 
-    /** 把 Dart 传来的队列解析成原生条目；缺少 path 的项丢弃，避免播放空路径。 */
+    /** 把 Dart 传来的队列解析成原生条目；缺少 path 的项丢弃，在线未取链项允许 playUrl 暂空。 */
     private fun parseQueue(raw: Any?): List<TrackInfo> {
         val list = raw as? List<*> ?: return emptyList()
         return list.mapNotNull { item ->
             // 非 Map 的条目结构不完整，直接跳过。
             val map = item as? Map<*, *> ?: return@mapNotNull null
             val path = (map["path"] as? String)?.trim().orEmpty()
-            // 没有本地路径的条目无法交给 MediaPlayer，直接忽略。
+            // 没有稳定标识的条目无法追踪与保留进度，直接忽略。
             if (path.isEmpty()) return@mapNotNull null
             TrackInfo(
                 path = path,
@@ -331,7 +340,59 @@ class MusicPlaybackService : Service() {
                 durationMs = (map["durationMs"] as? Number)?.toLong() ?: 0L,
                 coverPath = map["coverPath"] as? String,
                 lrc = map["lrc"] as? String,
+                source = (map["source"] as? String)?.trim()?.ifEmpty { "local" } ?: "local",
+                playUrl = (map["playUrl"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                headers = parseHeaders(map["headers"]),
             )
+        }
+    }
+
+    /** 把 Dart Map 里的字符串请求头安全转成 Map<String, String>；非字符串项跳过。 */
+    private fun parseHeaders(raw: Any?): Map<String, String> {
+        val map = raw as? Map<*, *> ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        // 逐个过滤空键与非字符串值，防止 MethodChannel 脏类型让 setDataSource 抛异常。
+        for ((key, value) in map) {
+            if (key is String && key.isNotBlank() && value is String) result[key] = value
+        }
+        return result
+    }
+
+    /** 替换指定在线曲目（按 path 定位，忽略迟到的旧队列结果）的播放地址并重新准备播放。 */
+    private fun replaceOnlineStream(arguments: Map<*, *>) {
+        val path = (arguments["path"] as? String)?.trim().orEmpty()
+        val target = if (path.isNotEmpty()) queue.indexOfFirst { it.path == path } else -1
+        // 队列里已找不到这首歌（例如用户已手动切歌或换队列）时忽略迟到结果。
+        if (target < 0 || target !in queue.indices) return
+        val playUrl = (arguments["playUrl"] as? String)?.trim().orEmpty()
+        if (playUrl.isEmpty()) return
+        val headers = parseHeaders(arguments["headers"])
+        val positionMs = (arguments["positionMs"] as? Number)?.toLong() ?: 0L
+        val autoplay = arguments["autoplay"] == true
+        // 只更新目标项的临时地址与请求头，其余队列项保持不变。
+        queue = queue.toMutableList().apply {
+            set(target, queue[target].copy(playUrl = playUrl, headers = headers))
+        }
+        startTrack(target, autoplay = autoplay, positionMs = positionMs)
+    }
+
+    /** 更新队列中指定 path 的歌词与封面路径；更新当前项时同步刷新通知和推送快照。 */
+    private fun updateTrackMeta(arguments: Map<*, *>) {
+        val path = (arguments["path"] as? String)?.trim().orEmpty()
+        if (path.isEmpty()) return
+        val target = queue.indexOfFirst { it.path == path }
+        if (target < 0 || target !in queue.indices) return
+        val existing = queue[target]
+        val newCover = if (arguments.containsKey("coverPath")) arguments["coverPath"] as? String else existing.coverPath
+        val newLrc = if (arguments.containsKey("lrc")) arguments["lrc"] as? String else existing.lrc
+        queue = queue.toMutableList().apply {
+            set(target, existing.copy(coverPath = newCover, lrc = newLrc))
+        }
+        // 只有更新的是当前播放项才立即重推 track 并刷新媒体通知。
+        if (target == index) {
+            publishState(includeTrack = true)
+            updateSession()
+            updateNotification()
         }
     }
 
@@ -347,12 +408,41 @@ class MusicPlaybackService : Service() {
         pendingAutoplay = autoplay
         pendingPositionMs = positionMs.coerceAtLeast(0L)
         val info = queue[safeIndex]
+        // 在线项还没有可用 playUrl（自动切歌到了未预解析曲目）时先向 Dart 请求取链，不创建空 MediaPlayer。
+        if (info.source == "qq" && info.playUrl.isNullOrBlank()) {
+            val delivered = MusicHost.onOnlineTrackNeeded(
+                index,
+                info.path,
+                info.title,
+                pendingPositionMs,
+                pendingAutoplay,
+            )
+            publishState(includeTrack = true)
+            updateSession()
+            updateNotification()
+            // 主界面未连接无法取链时保持暂停并给出警告，不崩溃也不无限重试。
+            if (!delivered) {
+                MusicHost.onPlaybackWarning("无法获取「${info.title}」的在线地址：请回到音乐页重试")
+            }
+            return
+        }
         val media = MediaPlayer()
         player = media
         // 初始化播放器并异步准备；同步失败由 catch 统一提示并回退到未准备状态。
         try {
             media.setAudioAttributes(audioAttributes)
-            media.setDataSource(info.path)
+            // 有 playUrl 用临时流地址拉流并附防盗链请求头；本地歌照旧按文件路径播放。
+            val sourceUrl = info.playUrl?.takeIf { it.isNotBlank() } ?: info.path
+            if (sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://")) {
+                // Android 8+ 使用 Context/Uri/headers 三参重载；更老的 24~25 系统退化为仅 URL 拉流。
+                if (Build.VERSION.SDK_INT >= 26) {
+                    media.setDataSource(applicationContext, Uri.parse(sourceUrl), info.headers)
+                } else {
+                    media.setDataSource(sourceUrl)
+                }
+            } else {
+                media.setDataSource(sourceUrl)
+            }
             media.setOnPreparedListener { mp ->
                 // 播放器可能已被下一首替换，旧回调直接忽略。
                 if (player === mp) onPrepared(mp)
@@ -381,9 +471,26 @@ class MusicPlaybackService : Service() {
         updateNotification()
     }
 
-    /** MediaPlayer 准备或播放出错：提示用户后停止并结束前台服务，避免卡在错误状态。 */
+    /** MediaPlayer 出错：在线流交给 Dart 重取地址或跳下一首；本地文件照旧提示并停止服务。 */
     private fun onPlayerError(what: Int, extra: Int) {
-        val title = currentTrack()?.title?.ifBlank { "未命名音频" } ?: "当前歌曲"
+        val info = currentTrack()
+        // 在线流常见失败是临时链接过期/防盗链拒绝：保留队列并记录出错前进度，交给 Dart 决策。
+        if (info != null && info.source == "qq") {
+            val pos = currentPositionMs()
+            val idx = index
+            val title = info.title.ifBlank { "未命名音频" }
+            releasePlayer()
+            pendingPositionMs = pos
+            publishState(includeTrack = true)
+            updateSession()
+            updateNotification()
+            val delivered = MusicHost.onOnlinePlayError(idx, info.path, title, pos, what, extra)
+            if (!delivered) {
+                MusicHost.onPlaybackWarning("播放「$title」失败（错误码 $what/$extra），已暂停在线播放。")
+            }
+            return
+        }
+        val title = info?.title?.ifBlank { "未命名音频" } ?: "当前歌曲"
         MusicHost.onPlaybackWarning("播放「$title」失败（错误码 $what/$extra），已停止播放。")
         stopPlayback(stopService = true)
     }

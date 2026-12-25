@@ -4,7 +4,7 @@
 //       保存用户导入的歌词、写入 music.db，以及删除歌曲时清理私有文件。
 // 对外入口：MusicRepository.loadTracks / importFile / saveLyrics / deleteTrack /
 //           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode /
-//           loadLyricsLines / saveLyricsLines。
+//           loadLyricsLines / saveLyricsLines / loadQqCookie / saveQqCookie / clearQqCookie。
 // 取舍：导入后只引用应用自己的副本，卸载前一直保留，不依赖系统选择器的临时 URI；
 //       标签读取失败不阻断导入，用文件名兜底，避免一首坏标签让整批文件都失败。
 // ─────────────────────────────────────────────────────────────
@@ -174,6 +174,30 @@ class MusicRepository {
   /// 保存歌词显示行数；只接受 1 或 2，其它值归一为双行。
   static Future<void> saveLyricsLines(int lines) =>
       _writePref('lyrics_lines', lines == 1 ? '1' : '2');
+
+  /// 读取保存的 QQ 音乐 Cookie 快照；没有保存过或为空串时返回 null。
+  ///
+  /// 复用 music_prefs 表（music.db 保持 v1 不迁移）；用户已确认 Cookie 随备份白名单导出。
+  static Future<String?> loadQqCookie() async {
+    final String? raw = await _readPref('qq_cookie');
+    // 空串视为没有登录快照，统一返回 null。
+    if (raw == null || raw.trim().isEmpty) return null;
+    return raw;
+  }
+
+  /// 把登录后的 QQ Cookie 快照写入 music_prefs，供下次进入音乐页自动恢复。
+  static Future<void> saveQqCookie(String cookie) =>
+      _writePref('qq_cookie', cookie.trim());
+
+  /// 退出 QQ 登录：只删除 music_prefs 里的快照键，不动全局 WebView Cookie。
+  static Future<void> clearQqCookie() async {
+    final Database database = await MusicDatabase.instance();
+    await database.delete(
+      'music_prefs',
+      where: 'key = ?',
+      whereArgs: <Object?>['qq_cookie'],
+    );
+  }
 
   /// 应用私有音乐目录；不存在时递归创建。
   static Future<Directory> _musicDirectory() async {

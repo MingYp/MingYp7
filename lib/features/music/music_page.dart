@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_page.dart
-// 职责：音乐工具主页面：导入本地音频与歌词、展示正在播放卡片、切换播放模式与悬浮样式、
-//       管理播放列表与删除歌曲；所有播放状态来自 MusicController 单例。
+// 职责：音乐工具主页面：本地音频导入与歌词/列表管理、QQ 音乐在线搜索与登录播放、
+//       展示正在播放卡片、切换播放模式与悬浮样式；所有播放状态来自 MusicController 单例。
 // 对外入口：MusicPage。
 // 取舍：页面只读控制器并转发操作，不直接调用通道或数据库；离开页面后播放与通知
 //       由原生前台服务继续，回到页面时通过 attach 取回最新快照。
@@ -18,6 +18,8 @@ import 'lrc_domain.dart';
 import 'lyrics_timing_page.dart';
 import 'music_controller.dart';
 import 'music_domain.dart';
+import 'qq_login_page.dart';
+import 'qq_music_domain.dart';
 
 // #region 菜单动作与模式图标
 /// 标题栏溢出菜单的动作；只做低频操作，避免占满标题栏。
@@ -76,11 +78,26 @@ class _MusicPageState extends State<MusicPage> {
   /// 与 [_lrcSource] 对应的解析结果；没有歌词时为 null。
   LrcDocument? _lrcDocument;
 
+  /// 当前选中的顶部页签：0 本地媒体库，1 QQ 音乐在线播放。
+  int _tabIndex = 0;
+
+  /// 在线搜索输入框控制器；随页面销毁释放，重建时回填上次搜索关键词保持与结果一致。
+  final TextEditingController _onlineSearchController = TextEditingController(
+    text: MusicController.instance.lastOnlineQuery,
+  );
+
   /// 页面挂载时确保控制器已读库并连接原生；重复调用由控制器忽略。
   @override
   void initState() {
     super.initState();
     unawaited(_controller.initialize());
+  }
+
+  /// 销毁时释放搜索输入框控制器，避免监听残留。
+  @override
+  void dispose() {
+    _onlineSearchController.dispose();
+    super.dispose();
   }
 
   /// 按当前歌曲缓存并解析歌词；歌曲没换时直接复用上次结果。
@@ -191,12 +208,84 @@ class _MusicPageState extends State<MusicPage> {
     }
   }
 
-  /// 页面主体：加载中显示进度，空库显示引导，有歌曲时显示播放卡片与列表。
+  /// 执行一次在线关键词搜索并收起键盘；输入空白时只收键盘不发请求。
+  void _runOnlineSearch(String value) {
+    FocusScope.of(context).unfocus();
+    unawaited(_controller.searchOnline(value));
+  }
+
+  /// 打开 QQ 登录页；拿到登录态后保存到 music_prefs 并给出 SnackBar 反馈。
+  Future<void> _openQqLogin() async {
+    final String? cookie = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        settings: const RouteSettings(name: '/tool/music/qq-login'),
+        builder: (_) => const QqLoginPage(),
+      ),
+    );
+    // 用户取消返回或未取到 Cookie 时保持原登录状态。
+    if (!mounted || cookie == null) return;
+    final bool saved = await _controller.applyQqCookie(cookie);
+    // 页面已销毁时不弹提示。
+    if (!mounted || !saved) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('QQ 音乐登录态已保存')));
+  }
+
+  /// 退出 QQ 登录：只清音乐工具保存的快照，不清 WebView 网页会话。
+  Future<void> _logoutQq() async {
+    await _controller.logoutQq();
+    // 页面已销毁时不弹提示。
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已清除音乐工具的 QQ 登录快照（网页登录会话保留）')),
+    );
+  }
+
+  /// 页面主体：加载中显示进度圈，否则显示「本地 / QQ 音乐」分段切换与对应内容。
   Widget _buildBody(BuildContext context, MusicController controller) {
     // 首次读库还没完成时只显示进度圈，避免先闪一下空状态。
     if (controller.loading) {
       return const Center(child: CircularProgressIndicator());
     }
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: SegmentedButton<int>(
+            segments: const <ButtonSegment<int>>[
+              ButtonSegment<int>(
+                value: 0,
+                icon: Icon(Icons.library_music_outlined),
+                label: Text('本地'),
+              ),
+              ButtonSegment<int>(
+                value: 1,
+                icon: Icon(Icons.cloud_outlined),
+                label: Text('QQ 音乐'),
+              ),
+            ],
+            selected: <int>{_tabIndex},
+            // 切换页签只改本页显示，不中断后台原生播放。
+            onSelectionChanged: (Set<int> values) {
+              // 选择没有变化时不重复 setState。
+              if (values.first != _tabIndex) {
+                setState(() => _tabIndex = values.first);
+              }
+            },
+          ),
+        ),
+        Expanded(
+          child: _tabIndex == 0
+              ? _buildLocalBody(context, controller)
+              : _buildOnlineBody(context, controller),
+        ),
+      ],
+    );
+  }
+
+  /// 本地媒体库主体：空库显示导入引导，有歌曲时显示播放卡片与本地列表。
+  Widget _buildLocalBody(BuildContext context, MusicController controller) {
     // 当前歌曲对象缓存一次，播放卡片、歌词预览与校准入口共用同一首，避免重复查列表。
     final MusicTrack? currentTrack = controller.currentTrack;
     // 忙碌时顶部显示细进度条，下面的内容保持可见可滚动。
@@ -336,6 +425,174 @@ class _MusicPageState extends State<MusicPage> {
       ),
     );
   }
+
+  /// QQ 音乐在线页主体：登录状态卡、正在播放卡片/歌词、搜索框与结果列表。
+  Widget _buildOnlineBody(BuildContext context, MusicController controller) {
+    // 正在播放卡片与歌词预览沿用控制器合并后的 currentTrack，本地歌和在线歌都能正常展示。
+    final MusicTrack? currentTrack = controller.currentTrack;
+    // 正在播放的是在线曲目时不显示「歌词时间校准」（校准结果只写本地库，在线歌词只活在内存）。
+    final bool onlinePlaying =
+        controller.isOnlineQueue ||
+        (controller.currentPath?.startsWith('qq://') ?? false);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 32),
+      children: <Widget>[
+        _buildOnlineAccountCard(controller),
+        const SizedBox(height: 10),
+        _NowPlayingCard(
+          controller: controller,
+          dragMs: _dragMs,
+          onDragChanged: (double value) => setState(() => _dragMs = value),
+          onDragEnd: (double value) {
+            // 先清本地草稿再提交 seek，避免滑块松手瞬间回跳。
+            setState(() => _dragMs = null);
+            unawaited(controller.seek(value.round()));
+          },
+          lyrics: _lyricsFor(currentTrack),
+          onToggleOverlay: _toggleOverlay,
+        ),
+        if (currentTrack?.lrc != null) ...<Widget>[
+          const SizedBox(height: 8),
+          _LyricsPanel(
+            track: currentTrack!,
+            onEditTiming: onlinePlaying
+                ? null
+                : () => _openLyricsTiming(currentTrack),
+          ),
+        ],
+        if (controller.error != null) ...<Widget>[
+          const SizedBox(height: 8),
+          _ErrorBanner(
+            message: controller.error!,
+            onDismiss: controller.clearError,
+          ),
+        ],
+        const SizedBox(height: 12),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _onlineSearchController,
+                textInputAction: TextInputAction.search,
+                onSubmitted: _runOnlineSearch,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                  prefixIcon: Icon(Icons.search),
+                  hintText: '搜索歌曲 / 歌手',
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: controller.onlineSearching
+                  ? null
+                  : () => _runOnlineSearch(_onlineSearchController.text),
+              child: Text(controller.onlineSearching ? '搜索中' : '搜索'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        // 首页搜索转圈或细进度条提示，翻页加载指示放在底部按钮上。
+        if (controller.onlineSearching)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: LinearProgressIndicator(minHeight: 2),
+          ),
+        Text(
+          controller.onlineResults.isNotEmpty
+              ? '搜索结果（已加载 ${controller.onlineResults.length} / 共 ${controller.onlineResultTotal} 首）'
+              : (controller.lastOnlineQuery.isNotEmpty && !controller.onlineSearching
+                    ? '没有找到「${controller.lastOnlineQuery}」相关歌曲'
+                    : '搜索你想听的歌'),
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '点任意一首开始播放，本次搜索结果将作为临时队列（不写进本地媒体库）。会员曲能否播整首取决于你的 QQ 账号权限。',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        // 按结果顺序渲染列表项；点击下标交给控制器整批设置在线队列。
+        for (int index = 0; index < controller.onlineResults.length; index++)
+          _OnlineResultTile(
+            track: controller.onlineDisplayTrack(controller.onlineResults[index]),
+            song: controller.onlineResults[index],
+            controller: controller,
+            onPlay: () =>
+                unawaited(controller.playOnlineIndex(index)),
+          ),
+        // 还有更多页结果时显示加载更多入口；加载中禁用防重复翻页。
+        if (controller.hasMoreOnline)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Center(
+              child: OutlinedButton(
+                onPressed: controller.onlineLoadingMore
+                    ? null
+                    : () => unawaited(controller.loadMoreOnline()),
+                child: Text(controller.onlineLoadingMore ? '加载中…' : '加载更多'),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 在线页顶部的 QQ 登录状态卡片：展示登录态与权限说明，提供登录/换号和退出按钮。
+  Widget _buildOnlineAccountCard(MusicController controller) {
+    final bool loggedIn = controller.qqLoggedIn;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              loggedIn ? Icons.account_circle : Icons.account_circle_outlined,
+              size: 32,
+              color: loggedIn
+                  ? Theme.of(context).colorScheme.primary
+                  : Theme.of(context).colorScheme.outline,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    loggedIn ? 'QQ 音乐已登录' : 'QQ 音乐未登录',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    loggedIn
+                        ? '${controller.qqAccountLabel} · 按该账号权限自动降级音质'
+                        : '登录后可按账号权限获取播放地址与歌词',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            // 已登录时提供退出快照按钮；换号统一进登录页操作。
+            if (loggedIn)
+              TextButton(
+                onPressed: () => unawaited(_logoutQq()),
+                child: const Text('退出'),
+              ),
+            FilledButton.tonal(
+              onPressed: () => unawaited(_openQqLogin()),
+              child: Text(loggedIn ? '换号' : '登录 QQ'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 // #endregion
 
@@ -456,13 +713,41 @@ class _NowPlayingCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                track.displayTitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      track.displayTitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  // 原生可播时长明显短于标称时长时标注「试听」，提示这只是会员片段而非完整曲。
+                  if (controller.currentOnlineIsTrial)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6, top: 2),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '试听',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.onTertiaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 4),
               Text(
@@ -616,16 +901,16 @@ class _NowPlayingCard extends StatelessWidget {
 // #endregion
 
 // #region 歌词预览
-/// 当前歌曲的歌词卡片：静态显示全文，并提供打开逐句时间校准页的入口。
+/// 当前歌曲的歌词卡片：静态显示全文；[onEditTiming] 非空时提供校准时间入口（在线歌不显示）。
 class _LyricsPanel extends StatelessWidget {
-  /// 构造歌词卡片；[track] 提供歌词正文，[onEditTiming] 打开校准页。
+  /// 构造歌词卡片；[track] 提供歌词正文，[onEditTiming] 为 null 时隐藏校准按钮。
   const _LyricsPanel({required this.track, required this.onEditTiming});
 
   /// 当前歌曲数据，歌词来自其 `lrc` 字段。
   final MusicTrack track;
 
-  /// 点击「校准时间 / 调整时间」时执行。
-  final VoidCallback onEditTiming;
+  /// 点击「校准时间 / 调整时间」时执行；为 null 表示当前曲目不支持写库校准。
+  final VoidCallback? onEditTiming;
 
   /// 歌词卡片布局：状态说明、校准按钮和可滚动的歌词全文。
   @override
@@ -650,17 +935,20 @@ class _LyricsPanel extends StatelessWidget {
             Row(
               children: <Widget>[
                 const Expanded(child: AppSectionTitle('歌词')),
-                // 只有存在歌词时才显示此卡片，按钮文案区分「首次校准」与「继续调整」。
-                TextButton.icon(
-                  onPressed: onEditTiming,
-                  icon: const Icon(Icons.tune, size: 18),
-                  label: Text(timed == null ? '校准时间' : '调整时间'),
-                ),
+                // 本地歌曲才允许进入校准页写库；在线歌歌词为接口拉取结果只展示。
+                if (onEditTiming != null)
+                  TextButton.icon(
+                    onPressed: onEditTiming,
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: Text(timed == null ? '校准时间' : '调整时间'),
+                  ),
               ],
             ),
             Text(
               timed == null
-                  ? '纯文本歌词（未校准时间）：不随播放高亮；可点「校准时间」逐句对齐。'
+                  ? (onEditTiming != null
+                        ? '纯文本歌词（未校准时间）：不随播放高亮；可点「校准时间」逐句对齐。'
+                        : '纯文本歌词：接口未提供时间轴，不随播放高亮。')
                   : '已校准时间轴 · ${timed.lines.length} 句',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: timed == null ? colors.tertiary : colors.onSurfaceVariant,
@@ -962,6 +1250,84 @@ class _TrackTile extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+// #endregion
+
+// #region 在线搜索结果列表项
+/// QQ 在线搜索结果单首行：封面、标题、歌手/专辑/时长/会员标记与取链加载态。
+class _OnlineResultTile extends StatelessWidget {
+  /// 构造在线结果行；点击整行触发 [onPlay]。
+  const _OnlineResultTile({
+    required this.track,
+    required this.song,
+    required this.controller,
+    required this.onPlay,
+  });
+
+  /// 由控制器合并好封面与歌词缓存后的展示对象。
+  final MusicTrack track;
+
+  /// QQ 原始搜索元数据（用于会员曲参考标签）。
+  final QqSong song;
+
+  /// 共享音乐控制器，用于判断选中高亮与当前是否正在取链。
+  final MusicController controller;
+
+  /// 点击播放回调。
+  final VoidCallback onPlay;
+
+  /// 行布局；当前曲目高亮并显示跳动图标，正在取链时尾部显示进度圈。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final bool selected = controller.currentPath == track.path;
+    final bool resolving = controller.isOnlineResolving(track.path);
+    final String duration = track.durationMs > 0
+        ? ' · ${formatMusicDuration(track.durationMs)}'
+        : '';
+    final String vipTag = song.payPlay ? ' · 会员曲' : '';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        onTap: onPlay,
+        leading: _MusicCover(
+          coverPath: track.coverPath,
+          size: 48,
+          showPlaying: selected && controller.playing,
+          highlighted: selected,
+        ),
+        title: Text(
+          track.displayTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyLarge?.copyWith(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? colors.primary : colors.onSurface,
+          ),
+        ),
+        subtitle: Text(
+          '${track.subtitle}$duration$vipTag',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        trailing: resolving
+            ? const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              )
+            : Icon(
+                selected ? Icons.graphic_eq : Icons.play_circle_outline,
+                color: selected ? colors.primary : colors.outline,
+              ),
       ),
     );
   }

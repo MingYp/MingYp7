@@ -1,12 +1,14 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_controller.dart
-// 职责：音乐主界面的唯一状态控制器：加载媒体库与偏好、连接原生播放宿主、
-//       转发播放/音频与歌词导入/删除/悬浮窗命令，并用 250ms 定时器推进播放进度显示。
+// 职责：音乐主界面的唯一状态控制器：加载本地媒体库/QQ Cookie 与偏好、连接原生播放宿主、
+//       转发播放/歌词导入/删除/悬浮窗命令，并处理 QQ 在线搜索、取链降级、链接过期重取与歌词封面补齐。
 // 对外入口：MusicController.instance、initialize、importFiles、importLyrics、deleteTrack、
-//           playIndex、toggle、next、previous、seek、stop、setPlayMode、
-//           setOverlayStyle、showOverlay、hideOverlay。
+//           playIndex、playOnlineIndex、searchOnline、loadMoreOnline、applyQqCookie、logoutQq、
+//           onlineDisplayTrack、onlineCoverPath、isOnlineResolving、toggle、next、previous、seek、stop、
+//           setPlayMode、setOverlayStyle、showOverlay、hideOverlay。
 // 取舍：控制器是应用级单例，页面销毁后仍保留状态；真正的播放与通知由原生
 //       前台服务负责，因此离开工具页、锁屏或划走任务后音乐继续播放。
+//       在线临时播放地址只在内存按 songmid 缓存（20 分钟有效期），不落库、不写死过期链接；
 //       定时器只在「正在播放」时存在，暂停后立即停掉，避免空耗界面刷新。
 // ─────────────────────────────────────────────────────────────
 
@@ -21,6 +23,19 @@ import 'music_domain.dart';
 import 'music_platform.dart';
 import 'music_repository.dart';
 import 'qrc_decoder.dart';
+import 'qq_music_api.dart';
+import 'qq_music_domain.dart';
+
+/// 当前原生播放队列的来源；决定导入/删除本地歌时是否允许覆盖原生队列。
+enum MusicQueueOrigin { local, qq }
+
+/// 内存缓存的一条已解析在线流及获取时刻。
+typedef _ResolvedOnlineStream = ({
+  String url,
+  Map<String, String> headers,
+  String qualityLabel,
+  int fetchedAtMs,
+});
 
 // #region 导入结果
 /// 一次批量导入的结果；页面据此显示成功数量与失败文件名。
@@ -99,6 +114,85 @@ class MusicController extends ChangeNotifier {
   /// 悬浮窗/通知点击「打开应用」时的导航回调，由根应用壳设置。
   VoidCallback? onOpenMusic;
 
+  // ---------------- QQ 在线音乐状态（仅内存，歌曲不入库） ----------------
+
+  /// 每页在线搜索结果条数；与 QqMusicApi 默认 pageSize 一致。
+  static const int _onlinePageSize = 30;
+
+  /// 在线临时播放地址内存缓存有效期 20 分钟（QQ vkey 通常更长，留提前量防过期）。
+  static const int _streamCacheTtlMs = 20 * 60 * 1000;
+
+  /// 连续无法在线播放的歌曲达到 3 首即停止自动跳过。
+  static const int _maxOnlineFailStreak = 3;
+
+  /// 本机保存的 QQ Cookie 快照原文；空串表示未登录。
+  String _qqCookie = '';
+
+  /// Cookie 是否具备 qqmusic_key 等登录凭证；由 _setQqCookieInternal 同步维护。
+  bool _qqCookieUsable = false;
+
+  /// 登录态展示文案（如 QQ 123456），未登录为空串。
+  String _qqAccountLabel = '';
+
+  /// 最近一次在线搜索的结果列表；新搜索或清空搜索时替换。
+  List<QqSong> _onlineResults = <QqSong>[];
+
+  /// 接口返回的总结果条数。
+  int _onlineResultTotal = 0;
+
+  /// 已加载到最后一页之后的页码；加载更多时请求这一页。
+  int _onlineNextPage = 2;
+
+  /// 最近一次发起搜索的关键词，供加载更多复用。
+  String _lastOnlineQuery = '';
+
+  /// 首页搜索进行中标志。
+  bool _onlineSearching = false;
+
+  /// 翻页加载更多进行中标志。
+  bool _onlineLoadingMore = false;
+
+  /// 搜索代次计数：后发搜索的结果覆盖先发但迟到的结果。
+  int _onlineSearchGeneration = 0;
+
+  /// 当前原生队列是本地媒体库还是 QQ 在线临时队列。
+  MusicQueueOrigin _queueOrigin = MusicQueueOrigin.local;
+
+  /// 当前在线临时队列对应的歌曲元数据（与原生队列顺序一致）；本地队列时为空。
+  List<QqSong> _onlineQueueSongs = <QqSong>[];
+
+  /// songmid → 已拉取并解码的 LRC 文本缓存（本次进程内有效）。
+  final Map<String, String> _onlineLrcCache = <String, String>{};
+
+  /// 已尝试过拉取歌词的 songmid；即使无歌词也不反复请求同一首。
+  final Set<String> _onlineLyricsRequested = <String>{};
+
+  /// songmid → 已下载到本地的封面绝对路径缓存。
+  final Map<String, String> _onlineCoverCache = <String, String>{};
+
+  /// songmid → 最近解析出的临时播放流（按 20 分钟 TTL 复用）。
+  final Map<String, _ResolvedOnlineStream> _onlineStreamCache =
+      <String, _ResolvedOnlineStream>{};
+
+  /// trackPath（qq://mid）→ 正在进行的取链 Future；同一首并发请求合并复用。
+  final Map<String, Future<_ResolvedOnlineStream>> _onlineStreamPending =
+      <String, Future<_ResolvedOnlineStream>>{};
+
+  /// 当前正在解析播放地址的 trackPath 集合，供列表行显示小菊花。
+  final Set<String> _onlineResolvingPaths = <String>{};
+
+  /// 当前已经重取过一次地址的在线曲目 path；同一首歌连续异常不无限重取。
+  final Set<String> _onlineRetryUsed = <String>{};
+
+  /// 上一次状态快照里的曲目 path；切到不同歌曲时重置单曲重试配额。
+  String? _lastSnapshotTrackPath;
+
+  /// 正在执行「取链后开播/跳过错曲」任务的 path 集合，避免原生事件重复触发并发跳曲。
+  final Set<String> _onlineItemJobs = <String>{};
+
+  /// 连续在线失败计数；确认开始播放（原生 playing=true）时归零。
+  int _onlineFailStreak = 0;
+
   // ---------------- 对外只读状态 ----------------
 
   /// 当前媒体库歌曲列表；返回不可修改视图，页面不能绕过仓库改列表。
@@ -134,18 +228,109 @@ class MusicController extends ChangeNotifier {
   /// 当前歌曲的稳定路径；没有选中或已停止时为 null。
   String? get currentPath => _track?['path'] as String?;
 
-  /// 当前选中的歌曲对象；用于读取标题、歌手、封面和歌词。
+  /// 当前选中的歌曲对象；优先查本地库，其次查在线队列，最后退回原生快照字段拼装。
   MusicTrack? get currentTrack {
     final String? path = currentPath;
     // 没有当前路径说明播放器已停止或还没选歌。
     if (path == null) return null;
-    // 在媒体库中按路径找回完整记录，避免界面直接依赖原生快照里的展示文案。
+    // 在本地媒体库中按路径找回完整记录，本地歌优先走数据库记录。
     for (final MusicTrack track in _tracks) {
       // 路径一致的那条就是当前歌曲，直接返回完整记录。
       if (track.path == path) return track;
     }
-    // 歌曲刚被删除时可能短时间找不到对应记录，交给界面按无当前歌曲显示。
+    // 在线歌不在本地数据库列表里：按稳定 path 在在线队列/搜索结果里找元数据并合并歌词封面缓存。
+    if (path.startsWith('qq://')) {
+      for (final QqSong song in _onlineQueueSongs) {
+        if (song.trackPath == path) return onlineDisplayTrack(song);
+      }
+      for (final QqSong song in _onlineResults) {
+        if (song.trackPath == path) return onlineDisplayTrack(song);
+      }
+    }
+    // 应用重进或队列尚未同步时用原生快照兜底，保证播放卡片不空、歌词预览有内容。
+    final Map<String, Object?>? snapshotTrack = _track;
+    if (snapshotTrack != null) {
+      return MusicTrack(
+        id: 0,
+        path: path,
+        title: snapshotTrack['title'] as String? ?? '',
+        artist: snapshotTrack['artist'] as String? ?? '',
+        album: snapshotTrack['album'] as String? ?? '',
+        durationMs: (snapshotTrack['durationMs'] as num?)?.toInt() ?? 0,
+        coverPath: snapshotTrack['coverPath'] as String?,
+        lrc: snapshotTrack['lrc'] as String?,
+        addedAt: 0,
+      );
+    }
+    // 快照也没有信息时交给界面按无当前歌曲显示。
     return null;
+  }
+
+  /// 当前是否处于 QQ 在线队列。
+  bool get isOnlineQueue => _queueOrigin == MusicQueueOrigin.qq;
+
+  /// 当前已保存的 QQ Cookie 快照（供排查或请求层以外显式需要使用；界面只读状态请用下面 getter）。
+  String get qqCookie => _qqCookie;
+
+  /// 是否已保存有效的 QQ 登录 Cookie。
+  bool get qqLoggedIn => _qqCookieUsable;
+
+  /// QQ 登录账号展示文案；未登录为空串。
+  String get qqAccountLabel => _qqAccountLabel;
+
+  /// 在线搜索结果只读列表。
+  List<QqSong> get onlineResults =>
+      List<QqSong>.unmodifiable(_onlineResults);
+
+  /// 在线搜索结果总条数。
+  int get onlineResultTotal => _onlineResultTotal;
+
+  /// 是否正在执行首次/新关键词搜索。
+  bool get onlineSearching => _onlineSearching;
+
+  /// 是否正在加载更多搜索结果。
+  bool get onlineLoadingMore => _onlineLoadingMore;
+
+  /// 最近一次搜索关键词。
+  String get lastOnlineQuery => _lastOnlineQuery;
+
+  /// 当前在线搜索结果是否还有下一页可加载。
+  bool get hasMoreOnline =>
+      _lastOnlineQuery.isNotEmpty &&
+      _onlineResults.isNotEmpty &&
+      _onlineResults.length < _onlineResultTotal;
+
+  /// 把在线元数据转成界面共用的 MusicTrack（合并当前内存里的歌词与本地封面缓存）。
+  MusicTrack onlineDisplayTrack(QqSong song) {
+    final String lrc = _onlineLrcCache[song.songmid] ?? '';
+    return MusicTrack(
+      id: 0,
+      path: song.trackPath,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      durationMs: song.durationMs,
+      coverPath: _onlineCoverCache[song.songmid],
+      lrc: lrc.isEmpty ? null : lrc,
+      addedAt: 0,
+    );
+  }
+
+  /// 在线歌曲已缓存好的本地封面路径；尚未下载完成时返回 null。
+  String? onlineCoverPath(QqSong song) => _onlineCoverCache[song.songmid];
+
+  /// 指定 trackPath 是否正在取播放地址；列表行据此显示加载指示。
+  bool isOnlineResolving(String trackPath) =>
+      _onlineResolvingPaths.contains(trackPath);
+
+  /// 当前在线播放曲目是否为试听片段（原生报告的实际可播时长明显短于标称时长时判定）。
+  bool get currentOnlineIsTrial {
+    // 非在线曲目或未准备完成不做判断。
+    if (!isOnlineQueue || !prepared) return false;
+    final int nominal = currentTrack?.durationMs ?? 0;
+    final int actual = (_state?['durationMs'] as num?)?.toInt() ?? 0;
+    // 实际可播时长不足标称时长 70% 视为疑似试听片段，照常播但标注提示。
+    return nominal > 0 && actual > 0 && actual < nominal * 0.7;
   }
 
   /// 当前曲目在队列中的下标；没有选中时为 -1。
@@ -193,12 +378,15 @@ class MusicController extends ChangeNotifier {
           await MusicRepository.loadOverlayStyle();
       final MusicPlayMode mode = await MusicRepository.loadPlayMode();
       final int lines = await MusicRepository.loadLyricsLines();
+      final String? storedCookie = await MusicRepository.loadQqCookie();
       _tracks
         ..clear()
         ..addAll(stored);
       _overlayStyle = style;
       _playMode = mode;
       _lyricsLines = lines;
+      // 恢复上次保存的 QQ Cookie 快照并同步登录状态标记。
+      _setQqCookieInternal(storedCookie ?? '');
     } catch (error) {
       // 读取失败时保留空列表，不让异常阻断平台连接。
       _error = '读取本地音乐失败：$error';
@@ -232,6 +420,17 @@ class MusicController extends ChangeNotifier {
         final Map<String, Object?>? snapshot = _asMap(call.arguments);
         // 空或类型不符的推送忽略，避免把当前状态清掉。
         if (snapshot != null) _applyState(snapshot);
+        return null;
+      // 原生在线队列切到未解析地址的曲目：由 Dart 取链后通过 replaceOnlineStream 恢复播放。
+      case 'onlineTrackNeeded':
+        final Map<String, Object?>? args = _asMap(call.arguments);
+        // 参数缺失或队列已切走时忽略迟到请求。
+        if (args != null) _handleOnlineTrackNeeded(args);
+        return null;
+      // 原生在线流拉取出错（常见于临时链接过期或防盗链 403）：交 Dart 重取一次或跳下一首。
+      case 'onlinePlayError':
+        final Map<String, Object?>? args = _asMap(call.arguments);
+        if (args != null) _handleOnlinePlayError(args);
         return null;
       // 悬浮窗显隐：仅更新标记，不影响播放。
       case 'overlayChanged':
@@ -267,6 +466,14 @@ class MusicController extends ChangeNotifier {
       // 服务整体停止时 index 为 -1，即使没带 track 也应清空当前歌曲。
       _track = null;
     }
+    // 切到不同曲目时重置单曲重取配额，防止新歌沿用上一首已用过的重试次数。
+    final String? trackPath = _track?['path'] as String?;
+    if (trackPath != _lastSnapshotTrackPath) {
+      _lastSnapshotTrackPath = trackPath;
+      _onlineRetryUsed.clear();
+    }
+    // 在线歌曲真正开始发声后清零连续失败计数，后续单曲异常不会继承前面的失败次数。
+    if (_queueOrigin == MusicQueueOrigin.qq && playing) _onlineFailStreak = 0;
     _syncTicker();
     // 批量初始化时会先合并状态再统一通知，避免一帧刷新两次。
     if (notify) notifyListeners();
@@ -290,11 +497,16 @@ class MusicController extends ChangeNotifier {
 
   // ---------------- 播放控制 ----------------
 
-  /// 播放列表中的第 [index] 首；先确保通知权限，再把整份队列交给原生服务。
+  /// 播放本地媒体库中的第 [index] 首；把队列来源切回 local 并整批下发原生服务。
   Future<void> playIndex(int index) async {
     // 下标越界说明界面数据与列表不同步，直接忽略而不是让原生抛异常。
     if (index < 0 || index >= _tracks.length) return;
     await _ensureNotificationPermission();
+    // 切回本地队列后，后续本地导入/删除才允许重新同步这份原生队列。
+    _queueOrigin = MusicQueueOrigin.local;
+    _onlineQueueSongs = <QqSong>[];
+    // 使正在进行中的在线点歌异步结果失效，防止本地点歌后被迟到的在线取链结果覆盖。
+    _playRequestVersion++;
     final List<Map<String, Object?>> queue = _tracks
         .map((MusicTrack track) => track.toPlatformMap())
         .toList(growable: false);
@@ -344,9 +556,15 @@ class MusicController extends ChangeNotifier {
     await _send(<String, Object?>{'op': 'seek', 'positionMs': target});
   }
 
-  /// 停止播放并结束前台服务；队列保留在本地数据库，下次点歌重新开始。
+  /// 停止播放并结束前台服务；本地队列保留在数据库，在线临时队列清空内存映射。
   Future<void> stop() async {
+    _playRequestVersion++;
     await _send(<String, Object?>{'op': 'stop'});
+    // 原生队列已清空，同步清掉在线队列映射与重试状态。
+    _onlineQueueSongs = <QqSong>[];
+    _onlineRetryUsed.clear();
+    _onlineFailStreak = 0;
+    notifyListeners();
   }
 
   /// 切换播放模式；先保存偏好，再通知正在运行的原生服务。
@@ -708,8 +926,10 @@ class MusicController extends ChangeNotifier {
       ..addAll(stored);
   }
 
-  /// 把最新队列同步给原生并保留当前歌曲；当前歌曲已不存在时原生会停止播放。
+  /// 把最新本地队列同步给原生并保留当前歌曲；在线队列播放时绝不用本地列表覆盖它。
   Future<void> _syncQueue() async {
+    // 当前播放的是 QQ 在线队列时，本地导入/删除歌词不能顶掉原生里的在线队列。
+    if (_queueOrigin != MusicQueueOrigin.local) return;
     final String? path = currentPath;
     // 没有当前歌曲时没有可保留的播放进度，不需要同步。
     if (path == null) return;
@@ -723,6 +943,553 @@ class MusicController extends ChangeNotifier {
       'autoplay': false,
       'mode': _playMode.id,
     });
+  }
+
+  // ---------------- QQ 在线登录、搜索与播放调度 ----------------
+
+  /// 手动点歌/停止的代次令牌：只有最后一次点歌请求的异步取链结果允许落地开播。
+  int _playRequestVersion = 0;
+
+  /// 同步维护 Cookie 原文、可用标记和账号展示名（不写数据库）。
+  void _setQqCookieInternal(String cookie) {
+    _qqCookie = cookie.trim();
+    final Map<String, String> parsed = parseCookieHeader(_qqCookie);
+    _qqCookieUsable = _qqCookie.isNotEmpty && isQqLoginCookie(parsed);
+    _qqAccountLabel = _qqCookieUsable ? qqCookieDisplayLabel(parsed) : '';
+  }
+
+  /// 保存登录页返回的 QQ Cookie 到 music_prefs 并立即生效；校验失败返回 false。
+  Future<bool> applyQqCookie(String rawCookie) async {
+    final Map<String, String> parsed = parseCookieHeader(rawCookie);
+    // 缺少 qqmusic_key 等核心凭证时拒绝入库，给出明确提示。
+    if (!isQqLoginCookie(parsed)) {
+      _error = '这段 Cookie 里缺少有效的 qqmusic_key（或 qm_keyst），请重新复制完整 Cookie。';
+      notifyListeners();
+      return false;
+    }
+    final String normalized = serializeCookieMap(parsed);
+    // 数据库写入失败时不改内存状态，避免重启后前后不一致。
+    try {
+      await MusicRepository.saveQqCookie(normalized);
+    } catch (error) {
+      _error = '保存 QQ 登录态失败：$error';
+      notifyListeners();
+      return false;
+    }
+    _setQqCookieInternal(normalized);
+    // 换了账号/新 Cookie 后旧的临时地址缓存和重试计数不再可信，全部清掉。
+    _onlineStreamCache.clear();
+    _onlineRetryUsed.clear();
+    _onlineFailStreak = 0;
+    _error = null;
+    notifyListeners();
+    return true;
+  }
+
+  /// 退出 QQ 登录：只删 music_prefs 中的快照，不清 WebView 全局 Cookie，不打断当前已加载音频。
+  Future<void> logoutQq() async {
+    // 先删数据库快照；失败时保留内存登录态并提示，防止重启后旧 Cookie 复活让人困惑。
+    try {
+      await MusicRepository.clearQqCookie();
+    } catch (error) {
+      _error = '清除 QQ 登录态失败：$error';
+      notifyListeners();
+      return;
+    }
+    _setQqCookieInternal('');
+    _onlineStreamCache.clear();
+    _onlineRetryUsed.clear();
+    _error = null;
+    notifyListeners();
+  }
+
+  /// 发起 QQ 关键词首页搜索；后发搜索通过代次标记覆盖先发迟到的结果。
+  Future<void> searchOnline(String keyword) async {
+    final String query = keyword.trim();
+    if (query.isEmpty) return;
+    final int generation = ++_onlineSearchGeneration;
+    _onlineSearching = true;
+    _onlineLoadingMore = false;
+    _lastOnlineQuery = query;
+    _onlineResults = <QqSong>[];
+    _onlineResultTotal = 0;
+    _onlineNextPage = 2;
+    _error = null;
+    notifyListeners();
+    // 网络与解析异常统一转成页面顶部错误条，结束后关闭搜索 loading。
+    try {
+      final QqSearchResult result = await QqMusicApi.searchSongs(
+        query,
+        page: 1,
+        pageSize: _onlinePageSize,
+        cookie: _qqCookie,
+      );
+      // 已经有更新的搜索请求在跑或完成时，丢弃这次迟到响应。
+      if (generation != _onlineSearchGeneration) return;
+      _onlineResults = List<QqSong>.of(result.songs);
+      _onlineResultTotal = result.total;
+      _onlineNextPage = result.page + 1;
+      _error = null;
+    } catch (error) {
+      if (generation != _onlineSearchGeneration) return;
+      _error = _onlineErrorText(error, prefix: '搜索失败');
+    } finally {
+      // 只属于当前最新代次时才关闭 loading 并通知刷新。
+      if (generation == _onlineSearchGeneration) {
+        _onlineSearching = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 加载下一页搜索结果并按 trackPath 去重追加；正在加载或无更多结果时忽略。
+  Future<void> loadMoreOnline() async {
+    if (_onlineLoadingMore || _onlineSearching || !hasMoreOnline) return;
+    final int generation = _onlineSearchGeneration;
+    final String query = _lastOnlineQuery;
+    final int page = _onlineNextPage;
+    _onlineLoadingMore = true;
+    notifyListeners();
+    // 翻页请求失败保留已加载的列表，只显示错误原因。
+    try {
+      final QqSearchResult result = await QqMusicApi.searchSongs(
+        query,
+        page: page,
+        pageSize: _onlinePageSize,
+        cookie: _qqCookie,
+      );
+      // 用户在翻页途中发起了新关键词搜索时丢弃旧翻页结果。
+      if (generation != _onlineSearchGeneration) return;
+      final Set<String> seen = _onlineResults
+          .map((QqSong song) => song.trackPath)
+          .toSet();
+      final List<QqSong> merged = List<QqSong>.of(_onlineResults);
+      // 追加新页里尚未出现过的歌曲，防止跨页重复曲目在列表里出现两次。
+      for (final QqSong song in result.songs) {
+        if (seen.add(song.trackPath)) merged.add(song);
+      }
+      _onlineResults = merged;
+      _onlineResultTotal = result.total;
+      _onlineNextPage = page + 1;
+      _error = null;
+    } catch (error) {
+      if (generation != _onlineSearchGeneration) return;
+      _error = _onlineErrorText(error, prefix: '加载更多失败');
+    } finally {
+      // 只处理仍属于当前搜索代次的翻页收尾。
+      if (generation == _onlineSearchGeneration) {
+        _onlineLoadingMore = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 点击搜索结果第 [index] 首：把当前搜索结果快照作为在线临时队列，从可播的一首开始播放。
+  ///
+  /// 选中的那首取不到地址（无版权/会员限制）时按顺序尝试后面最多 3 首；全部失败则报错不动原队列。
+  Future<void> playOnlineIndex(int index) async {
+    if (index < 0 || index >= _onlineResults.length) return;
+    final int version = ++_playRequestVersion;
+    final List<QqSong> candidateQueue = List<QqSong>.of(_onlineResults);
+    await _ensureNotificationPermission();
+    // 候选下标按点击位置向后依次尝试（列表循环不足时绕回开头，但总数不超过上限，绝不死循环）。
+    final int maxAttempts = candidateQueue.length < _maxOnlineFailStreak
+        ? candidateQueue.length
+        : _maxOnlineFailStreak;
+    final List<int> candidateIndices = <int>[];
+    final Set<int> usedIndices = <int>{};
+    for (int offset = 0; offset < maxAttempts; offset++) {
+      final int candidate = (index + offset) % candidateQueue.length;
+      if (usedIndices.add(candidate)) candidateIndices.add(candidate);
+    }
+
+    String lastReason = '';
+    int failedCount = 0;
+    // 逐个候选尝试取链；拿到第一首可播地址后再一次性下发队列给原生，避免未取链队列反复触发原生回调。
+    for (final int targetIndex in candidateIndices) {
+      // 用户中途改点了本地歌、别的在线歌或停止播放时立即终止本次点击任务。
+      if (version != _playRequestVersion) return;
+      final QqSong song = candidateQueue[targetIndex];
+      // 歌词和封面后台并行准备，不阻塞音频流开播。
+      unawaited(_enrichOnlineSongMedia(song));
+      // 单曲取链失败按版权/网络异常处理，鉴权失败则不再继续试后面的歌。
+      try {
+        await _ensureOnlineStream(song, forceRefresh: false);
+        if (version != _playRequestVersion) return;
+        // 更新当前在线队列映射与来源标记后下发原生 setQueue。
+        _onlineQueueSongs = candidateQueue;
+        _queueOrigin = MusicQueueOrigin.qq;
+        _onlineRetryUsed.clear();
+        _onlineFailStreak = 0;
+        final List<Map<String, Object?>> platformQueue = _onlineQueueSongs
+            .map(_onlinePlatformMap)
+            .toList(growable: false);
+        await _send(<String, Object?>{
+          'op': 'setQueue',
+          'queue': platformQueue,
+          'index': targetIndex,
+          'autoplay': true,
+          'mode': _playMode.id,
+        });
+        // 自动跳过前几个不可播曲目时给出明确反馈，否则保持无错误条。
+        if (failedCount > 0) {
+          _error = '前面 $failedCount 首歌曲无可用播放地址，已自动切到「${song.title}」';
+          notifyListeners();
+        }
+        unawaited(_prefetchOnlineStreams(candidateQueue, targetIndex));
+        return;
+      } catch (error) {
+        failedCount++;
+        lastReason = _onlineErrorText(error);
+        // Cookie 失效属于账号级问题，跳其它歌同样失败，直接退出循环提示重新登录。
+        if (error is QqApiException && error.authError) break;
+      }
+    }
+    // 所有候选都失败且没有新的点歌请求覆盖时展示最近原因。
+    if (version != _playRequestVersion) return;
+    _error = lastReason.isNotEmpty ? lastReason : '所选歌曲暂时无法在线播放';
+    notifyListeners();
+  }
+
+  /// 组装传给原生的在线队列条目：path 用稳定 qq://mid，有缓存流时才附带 playUrl 与请求头。
+  Map<String, Object?> _onlinePlatformMap(QqSong song) {
+    final _ResolvedOnlineStream? stream = _freshStreamCache(song.songmid);
+    return <String, Object?>{
+      'path': song.trackPath,
+      'source': 'qq',
+      'title': song.title,
+      'artist': song.artist,
+      'album': song.album,
+      'durationMs': song.durationMs,
+      'coverPath': _onlineCoverCache[song.songmid],
+      'lrc': _onlineLrcCache[song.songmid],
+      if (stream != null) 'playUrl': stream.url,
+      if (stream != null) 'headers': stream.headers,
+    };
+  }
+
+  /// 读取内存里尚未超过 TTL 的播放流缓存；过期或不存在时返回 null。
+  _ResolvedOnlineStream? _freshStreamCache(String songmid) {
+    final _ResolvedOnlineStream? cached = _onlineStreamCache[songmid];
+    if (cached == null) return null;
+    final int age = DateTime.now().millisecondsSinceEpoch - cached.fetchedAtMs;
+    // 负 age（系统改时间）或超过 20 分钟都视为过期，下次重新取链。
+    if (age < 0 || age >= _streamCacheTtlMs) return null;
+    return cached;
+  }
+
+  /// 获取一首歌的在线流；优先命中未过期内存缓存，同一首歌的并发取链共享同一个 Future。
+  Future<_ResolvedOnlineStream> _ensureOnlineStream(
+    QqSong song, {
+    required bool forceRefresh,
+  }) {
+    final String path = song.trackPath;
+    if (!forceRefresh) {
+      final _ResolvedOnlineStream? cached = _freshStreamCache(song.songmid);
+      if (cached != null) return Future<_ResolvedOnlineStream>.value(cached);
+    }
+    final Future<_ResolvedOnlineStream>? running = _onlineStreamPending[path];
+    if (running != null) return running;
+    // 同步登记 pending Future 与 loading 标记，保证并发调用复用同一个请求。
+    final Future<_ResolvedOnlineStream> future = _fetchOnlineStream(song);
+    _onlineStreamPending[path] = future;
+    _onlineResolvingPaths.add(path);
+    notifyListeners();
+    // 等待共享请求并在结束后只清理自己这一份 Future（防误删后来新起的请求）。
+    return future.whenComplete(() {
+      if (identical(_onlineStreamPending[path], future)) {
+        _onlineStreamPending.remove(path);
+      }
+      _onlineResolvingPaths.remove(path);
+      notifyListeners();
+    });
+  }
+
+  /// 实际调用 QQ 接口按 320k→128k→默认流降级取链并写入内存缓存。
+  Future<_ResolvedOnlineStream> _fetchOnlineStream(QqSong song) async {
+    final QqResolvedStream resolved = await QqMusicApi.resolvePlayStream(
+      song.songmid,
+      cookie: _qqCookie,
+    );
+    final _ResolvedOnlineStream entry = (
+      url: resolved.url,
+      headers: resolved.headers,
+      qualityLabel: resolved.qualityLabel,
+      fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _onlineStreamCache[song.songmid] = entry;
+    return entry;
+  }
+
+  /// 处理原生「遇到未解析地址的在线曲目」事件：取链后交给 replaceOnlineStream 开播。
+  void _handleOnlineTrackNeeded(Map<String, Object?> args) {
+    // 本地队列或非当前队列状态的迟到事件不处理。
+    if (_queueOrigin != MusicQueueOrigin.qq) return;
+    final String path = (args['path'] as String?) ?? '';
+    final QqSong? song = _findOnlineQueueSong(path);
+    if (song == null) return;
+    final int positionMs = (args['positionMs'] as num?)?.toInt() ?? 0;
+    final bool autoplay = args['autoplay'] as bool? ?? true;
+    unawaited(
+      _resolveAndReplaceOnlineItem(
+        song,
+        positionMs: positionMs,
+        autoplay: autoplay,
+        forceRefresh: false,
+      ),
+    );
+  }
+
+  /// 处理原生「在线流播放失败」事件：每首歌先重取一次新地址续播，仍失败再走自动跳过。
+  void _handleOnlinePlayError(Map<String, Object?> args) {
+    if (_queueOrigin != MusicQueueOrigin.qq) return;
+    final String path = (args['path'] as String?) ?? '';
+    // 用户已经切到其它歌曲时忽略旧播放器的迟到错误。
+    if (currentPath != path) return;
+    final QqSong? song = _findOnlineQueueSong(path);
+    if (song == null) return;
+    final int positionMs = (args['positionMs'] as num?)?.toInt() ?? 0;
+    // 还没用过本次重试配额：强制绕开缓存重新取一次地址并从出错位置续播。
+    if (!_onlineRetryUsed.contains(path)) {
+      _onlineRetryUsed.add(path);
+      unawaited(
+        _resolveAndReplaceOnlineItem(
+          song,
+          positionMs: positionMs,
+          autoplay: true,
+          forceRefresh: true,
+        ),
+      );
+      return;
+    }
+    // 已重取过仍失败：进入自动跳过流程（避免同一首歌无限报错重试）。
+    if (!_onlineItemJobs.contains(path)) {
+      _onlineItemJobs.add(path);
+      unawaited(
+        _skipOnlineAfterFailure(
+          failedPath: path,
+          reason: '「${song.title}」重新取链后仍无法播放',
+        ).whenComplete(() => _onlineItemJobs.remove(path)),
+      );
+    }
+  }
+
+  /// 取链并调用原生 replaceOnlineStream 开播；失败时转入自动跳过；同 path 并发任务合并。
+  Future<void> _resolveAndReplaceOnlineItem(
+    QqSong song, {
+    required int positionMs,
+    required bool autoplay,
+    required bool forceRefresh,
+  }) async {
+    final String path = song.trackPath;
+    if (_onlineItemJobs.contains(path)) return;
+    _onlineItemJobs.add(path);
+    // 取链或原生替换失败统一落入跳过错曲分支；锁在 finally 释放。
+    try {
+      final _ResolvedOnlineStream stream = await _ensureOnlineStream(
+        song,
+        forceRefresh: forceRefresh,
+      );
+      // 取链期间用户若切回了本地队列，不再改动原生播放器。
+      if (_queueOrigin != MusicQueueOrigin.qq) return;
+      await _send(<String, Object?>{
+        'op': 'replaceOnlineStream',
+        'path': path,
+        'playUrl': stream.url,
+        'headers': stream.headers,
+        'positionMs': positionMs < 0 ? 0 : positionMs,
+        'autoplay': autoplay,
+      });
+      _onlineFailStreak = 0;
+      unawaited(_enrichOnlineSongMedia(song));
+      final int queueIndex = _onlineQueueSongs.indexWhere(
+        (QqSong item) => item.trackPath == path,
+      );
+      if (queueIndex >= 0) {
+        unawaited(_prefetchOnlineStreams(_onlineQueueSongs, queueIndex));
+      }
+    } catch (error) {
+      final bool authError = error is QqApiException && error.authError;
+      await _skipOnlineAfterFailure(
+        failedPath: path,
+        reason: _onlineErrorText(error),
+        isAuthError: authError,
+      );
+    } finally {
+      _onlineItemJobs.remove(path);
+    }
+  }
+
+  /// 自动跳过失败曲目：顺序尝试后续曲目，连续失败满 3 首或鉴权失败时停止并给出提示。
+  Future<void> _skipOnlineAfterFailure({
+    required String failedPath,
+    required String reason,
+    bool isAuthError = false,
+  }) async {
+    if (_queueOrigin != MusicQueueOrigin.qq) return;
+    final List<QqSong> queue = List<QqSong>.of(_onlineQueueSongs);
+    if (queue.isEmpty) return;
+    _onlineFailStreak++;
+    String lastReason = reason;
+    final int startIndex = queue.indexWhere(
+      (QqSong song) => song.trackPath == failedPath,
+    );
+    if (startIndex < 0) return;
+    // 从失败曲目的下一首开始尝试；顺序播放模式到队列末尾不绕回，其它模式绕回但受总数与连续失败上限约束。
+    for (int step = 1; step <= queue.length; step++) {
+      // 已达 3 次连续失败或中途切走队列时停止尝试。
+      if (_onlineFailStreak >= _maxOnlineFailStreak ||
+          _queueOrigin != MusicQueueOrigin.qq) {
+        break;
+      }
+      final int rawIndex = startIndex + step;
+      int targetIndex;
+      if (rawIndex >= queue.length) {
+        // 顺序播放到队尾遇到坏歌时按顺序规则收尾，不再循环跳。
+        if (_playMode == MusicPlayMode.sequence) break;
+        targetIndex = rawIndex % queue.length;
+      } else {
+        targetIndex = rawIndex;
+      }
+      final QqSong target = queue[targetIndex];
+      // 队列只有一首歌时取模会指回失败曲本身，直接结束循环。
+      if (target.trackPath == failedPath) continue;
+      // 单个候选解析失败继续试下一个，但累计连续失败次数。
+      try {
+        final _ResolvedOnlineStream stream = await _ensureOnlineStream(
+          target,
+          forceRefresh: false,
+        );
+        if (_queueOrigin != MusicQueueOrigin.qq) return;
+        // 原生按 path 找到目标队列项、更新其流地址并直接切到该项播放。
+        await _send(<String, Object?>{
+          'op': 'replaceOnlineStream',
+          'path': target.trackPath,
+          'playUrl': stream.url,
+          'headers': stream.headers,
+          'positionMs': 0,
+          'autoplay': true,
+        });
+        _onlineFailStreak = 0;
+        _error = '已自动跳过无法播放的在线歌曲，当前播放「${target.title}」';
+        notifyListeners();
+        unawaited(_enrichOnlineSongMedia(target));
+        unawaited(_prefetchOnlineStreams(queue, targetIndex));
+        return;
+      } catch (error) {
+        _onlineFailStreak++;
+        lastReason = _onlineErrorText(error);
+        // 登录态失效时不再继续自动跳过其余歌曲，直接走停止提示。
+        if (error is QqApiException && error.authError) {
+          isAuthError = true;
+          break;
+        }
+      }
+    }
+    // 达到上限或无后续候选：停止前台服务并展示明确原因，不让队列卡在加载中。
+    await _send(<String, Object?>{'op': 'stop'});
+    _onlineQueueSongs = <QqSong>[];
+    _onlineRetryUsed.clear();
+    _onlineFailStreak = 0;
+    _error = isAuthError
+        ? lastReason
+        : '连续无法播放在线歌曲，已停止自动跳过。最近原因：$lastReason';
+    notifyListeners();
+  }
+
+  /// 在在线队列映射里按稳定 path 查找歌曲；找不到返回 null。
+  QqSong? _findOnlineQueueSong(String path) {
+    // 遍历当前在线队列映射，匹配稳定 trackPath。
+    for (final QqSong song in _onlineQueueSongs) {
+      if (song.trackPath == path) return song;
+    }
+    return null;
+  }
+
+  /// 后台补齐一首歌的在线歌词与封面：完成后更新内存缓存和原生队列对应项并刷新界面。
+  Future<void> _enrichOnlineSongMedia(QqSong song) async {
+    // 歌词只尝试拉取一次；无歌词歌曲记入已请求集合，避免每次高亮刷新反复打接口。
+    if (!_onlineLyricsRequested.contains(song.songmid)) {
+      _onlineLyricsRequested.add(song.songmid);
+      // 歌词网络失败属于非致命情况，捕获后保持「暂无歌词」即可。
+      try {
+        final String lrc = await QqMusicApi.fetchLyrics(
+          song.songmid,
+          cookie: _qqCookie,
+        );
+        if (lrc.trim().isNotEmpty) {
+          _onlineLrcCache[song.songmid] = lrc.trim();
+          await _pushOnlineTrackMeta(song.songmid, lrc: lrc.trim());
+          notifyListeners();
+        }
+      } catch (_) {
+        // 忽略歌词异常，音频继续正常播放。
+      }
+    }
+    // 封面未缓存时下载到 music_covers 私有目录，成功后再通知原生更新封面路径。
+    if (song.albumMid.isNotEmpty &&
+        _onlineCoverCache[song.songmid] == null) {
+      // 封面下载失败返回 null，不影响下面歌词或其它逻辑。
+      try {
+        final String? coverPath = await QqMusicApi.cacheCoverImage(song.albumMid);
+        if (coverPath != null && coverPath.isNotEmpty) {
+          _onlineCoverCache[song.songmid] = coverPath;
+          await _pushOnlineTrackMeta(song.songmid, coverPath: coverPath);
+          notifyListeners();
+        }
+      } catch (_) {
+        // 封面失败只影响封面显示，静默兜底为默认音符图标。
+      }
+    }
+  }
+
+  /// 把在线歌曲已就绪的歌词/封面推给原生队列更新；只更新仍在原生队列里的歌曲。
+  Future<void> _pushOnlineTrackMeta(
+    String songmid, {
+    String? lrc,
+    String? coverPath,
+  }) async {
+    // 不在当前原生队列里的歌不用推，避免无用通道往返。
+    if (_findOnlineQueueSong('qq://$songmid') == null) return;
+    final Map<String, Object?> args = <String, Object?>{
+      'op': 'updateTrackMeta',
+      'path': 'qq://$songmid',
+    };
+    // 只携带非空字段，避免用 null 覆盖掉另一项已就绪的歌词或封面。
+    if (lrc != null) args['lrc'] = lrc;
+    if (coverPath != null) args['coverPath'] = coverPath;
+    // 元数据同步失败不影响播放本身，也不污染页面错误条。
+    try {
+      await MusicPlatform.command(args);
+    } catch (_) {
+      // 忽略原生快照更新异常；下次切换或同步时还会携带缓存值。
+    }
+  }
+
+  /// 静默预取当前曲目后 1~2 首的播放地址 JSON（只取 URL 不下载音频），让自动切歌更顺滑。
+  Future<void> _prefetchOnlineStreams(
+    List<QqSong> queue,
+    int fromIndex,
+  ) async {
+    // 依次预取后面两首，失败静默忽略，真正播到时会走正常取链/跳过流程。
+    for (int offset = 1; offset <= 2; offset++) {
+      final int targetIndex = fromIndex + offset;
+      if (targetIndex < 0 || targetIndex >= queue.length) continue;
+      final QqSong song = queue[targetIndex];
+      if (_freshStreamCache(song.songmid) != null) continue;
+      try {
+        await _ensureOnlineStream(song, forceRefresh: false);
+      } catch (_) {
+        // 预取失败无需打扰用户；播放到这首时会重新尝试并按规则跳过。
+      }
+    }
+  }
+
+  /// 把异常对象整理成用户可读文本；prefix 非空时加在普通异常前面。
+  String _onlineErrorText(Object error, {String prefix = ''}) {
+    // 已格式化的 QqApiException 直接返回其中文说明。
+    if (error is QqApiException) return error.message;
+    return prefix.isEmpty ? '$error' : '$prefix：$error';
   }
 
   // ---------------- 公共辅助 ----------------
