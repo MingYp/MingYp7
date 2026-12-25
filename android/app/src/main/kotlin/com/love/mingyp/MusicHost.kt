@@ -64,6 +64,8 @@ internal object MusicHost {
     private var overlayStyle = "mini"
     // 歌词显示行数（1 或 2）；桌面歌词与透明歌词共用，状态栏歌词固定单行。
     private var overlayLines = 2
+    // 状态栏歌词与桌面歌词参数快照（键 statusBar / desktop），在 ready 回复和 overlayConfig 事件中下发。
+    private var overlayConfig: Map<String, Any?> = emptyMap()
     // 服务尚未创建时的播放命令排队，超时后明确报错。
     private val pendingCommands = ArrayDeque<PendingCommand>()
 
@@ -209,6 +211,26 @@ internal object MusicHost {
                 val style = arguments?.get("style") as? String
                 val lines = (arguments?.get("lines") as? Number)?.toInt() ?: 2
                 showOverlay(connection.owner, style, lines, result)
+            }
+            // updateOverlayConfig：主界面更新状态栏/桌面歌词参数；存快照并推给已显示的悬浮窗。
+            "updateOverlayConfig" -> {
+                val args = call.arguments as? Map<*, *>
+                val parsed = HashMap<String, Any?>()
+                if (args != null) {
+                    for ((k, v) in args) {
+                        if (k is String) parsed[k] = v
+                    }
+                }
+                overlayConfig = parsed
+                val connection = overlay
+                if (connection != null && connection.ready) {
+                    try {
+                        connection.channel.invokeMethod("overlayConfig", overlayConfig)
+                    } catch (error: RuntimeException) {
+                        Log.e(TAG, "推送悬浮配置到悬浮引擎失败", error)
+                    }
+                }
+                result.success(null)
             }
             // hideOverlay：关闭小窗但不停止播放。
             "hideOverlay" -> hideOverlay(result)
@@ -504,10 +526,9 @@ internal object MusicHost {
             result.error("OVERLAY_PERMISSION_DENIED", "请先允许显示在其他应用上层。", null)
             return
         }
-        // 只接受十种已知悬浮样式标识，其它样式值统一按迷你播放器处理。
+        // 只接受八种已知悬浮样式标识，其它样式值统一按迷你播放器处理。
         val normalized = when (style) {
-            "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
-            "qqStatus", "qqFloat" -> style
+            "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl" -> style
             else -> "mini"
         }
         overlayStyle = normalized
@@ -648,12 +669,14 @@ internal object MusicHost {
             // ready：Dart 界面和通道处理器都装好后才标记可推送状态。
             "ready" -> {
                 connection.ready = true
-                // ready 回复一并带回样式、歌词行数与最近状态，避免首帧空白再等一次推送。
+                // ready 回复一并带回样式、歌词行数、最近状态、参数配置与屏幕度量，保证首帧布局一次到位。
                 result.success(
                     mapOf(
                         "style" to overlayStyle,
                         "lines" to overlayLines,
                         "state" to lastState,
+                        "config" to overlayConfig,
+                        "metrics" to owner.overlayMetricsMap(),
                     ),
                 )
             }
@@ -685,19 +708,49 @@ internal object MusicHost {
                 val args = call.arguments as? Map<*, *>
                 val width = (args?.get("width") as? Number)?.toFloat()
                 val height = (args?.get("height") as? Number)?.toFloat()
+                val x = (args?.get("x") as? Number)?.toFloat()
+                val y = (args?.get("y") as? Number)?.toFloat()
                 // 缺失或非正的宽高无法用于布局，直接报参数错误。
                 if (width == null || height == null || width <= 0f || height <= 0f) {
                     result.error("INVALID_SIZE", "悬浮窗尺寸无效。", null)
                     return
                 }
-                // 让悬浮服务按逻辑尺寸更新原生窗口；失败时由 catch 转成可读错误。
+                // 让悬浮服务按逻辑尺寸（及可选左上角坐标）更新原生窗口；失败时由 catch 转成可读错误。
                 try {
-                    owner.resizeWindow(width, height)
+                    owner.resizeWindow(width, height, x, y)
                     result.success(null)
                 } catch (error: RuntimeException) {
                     // 窗口已关闭或系统拒绝更新时把原因带给悬浮界面显示。
                     result.error("OVERLAY_RESIZE_FAILED", "调整悬浮窗失败：${error.message}", null)
                 }
+            }
+            // setOverlayInteraction：悬浮 Dart 告知是否锁定拖动及顶部可拖动区域的最大高度（排除控制面板）。
+            "setOverlayInteraction" -> {
+                val args = call.arguments as? Map<*, *>
+                val locked = args?.get("locked") as? Boolean ?: false
+                val dragBottom = (args?.get("dragBottom") as? Number)?.toFloat()
+                owner.setOverlayInteraction(locked, dragBottom)
+                result.success(null)
+            }
+            // updateOverlayConfig：悬浮控制台里改了字号/颜色/锁定，更新快照并转发给主界面落库。
+            "updateOverlayConfig" -> {
+                val args = call.arguments as? Map<*, *>
+                val parsed = HashMap<String, Any?>()
+                if (args != null) {
+                    for ((k, v) in args) {
+                        if (k is String) parsed[k] = v
+                    }
+                }
+                overlayConfig = parsed
+                val mainUi = ui
+                if (mainUi != null && mainUi.attached) {
+                    try {
+                        mainUi.channel.invokeMethod("overlayConfig", overlayConfig)
+                    } catch (error: RuntimeException) {
+                        Log.e(TAG, "回传悬浮配置给主界面失败", error)
+                    }
+                }
+                result.success(null)
             }
             // hideOverlay：与主界面关闭共用同一条流程。
             "hideOverlay" -> hideOverlay(result)

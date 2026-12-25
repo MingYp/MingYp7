@@ -75,6 +75,11 @@ class MusicPlatform {
     await channel.invokeMethod<void>('hideOverlay');
   }
 
+  /// 把状态栏歌词与桌面歌词的参数配置推给原生宿主；原生保存快照并推送给已显示的悬浮窗。
+  static Future<void> updateOverlayConfig(Map<String, Object?> config) async {
+    await channel.invokeMethod<void>('updateOverlayConfig', config);
+  }
+
   /// 查询通知权限与通知总开关是否允许显示媒体控制。
   static Future<bool> notificationsAllowed() async =>
       await channel.invokeMethod<bool>('notificationsAllowed') ?? false;

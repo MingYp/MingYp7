@@ -57,8 +57,8 @@ class MusicOverlayService : Service() {
         private const val TRANSPARENT_WIDTH_DP = 350
         private const val TRANSPARENT_HEIGHT_DP = 80
         private const val TRANSPARENT_HEIGHT_ONE_LINE_DP = 52
-        private const val STATUS_BAR_WIDTH_DP = 340
-        private const val STATUS_BAR_HEIGHT_DP = 40
+        private const val STATUS_BAR_WIDTH_DP = 240
+        private const val STATUS_BAR_HEIGHT_DP = 32
         private const val PILL_WIDTH_DP = 340
         private const val PILL_HEIGHT_DP = 72
         private const val GLASS_WIDTH_DP = 340
@@ -69,16 +69,10 @@ class MusicOverlayService : Service() {
         private const val MINIMAL_HEIGHT_ONE_LINE_DP = 96
         private const val VINYL_WIDTH_DP = 336
         private const val VINYL_HEIGHT_DP = 176
-        private const val QQ_STATUS_WIDTH_DP = 300
-        private const val QQ_STATUS_HEIGHT_DP = 30
-        private const val QQ_FLOAT_WIDTH_DP = 320
-        private const val QQ_FLOAT_HEIGHT_DP = 170
-        private const val QQ_FLOAT_HEIGHT_ONE_LINE_DP = 150
 
-        // 原生认可的全部十种样式标识；集中维护供切换与挂载共用。
+        // 原生认可的全部八种样式标识；集中维护供切换与挂载共用。
         private val KNOWN_STYLES = setOf(
             "mini", "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
-            "qqStatus", "qqFloat",
         )
     }
 
@@ -278,9 +272,9 @@ class MusicOverlayService : Service() {
         currentStyle = if (style in KNOWN_STYLES) style else "mini"
         // 行数只接受 1 或 2；其它输入统一按双行处理。
         currentLines = if (lines == 1) 1 else 2
-        // 仅在真正从别的样式切入状态栏/透明/QQ 纯字歌词时给一个合适的默认落点；
+        // 仅在真正从别的样式切入状态栏/透明歌词时给一个合适的默认落点；
         // 之后切行数、重排或重新显示都保留用户亲手拖到的位置，不再强制拉回顶部。
-        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent", "qqStatus")) {
+        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent")) {
             parameters?.let { layout ->
                 applyInitialPosition(layout, currentStyle)
             }
@@ -297,8 +291,6 @@ class MusicOverlayService : Service() {
         "glass" -> GLASS_WIDTH_DP
         "minimal" -> MINIMAL_WIDTH_DP
         "vinyl" -> VINYL_WIDTH_DP
-        "qqStatus" -> QQ_STATUS_WIDTH_DP
-        "qqFloat" -> QQ_FLOAT_WIDTH_DP
         // 迷你播放器及其余默认情况使用固定宽度。
         else -> MINI_WIDTH_DP
     }
@@ -312,8 +304,6 @@ class MusicOverlayService : Service() {
         "glass" -> if (currentLines == 1) GLASS_HEIGHT_ONE_LINE_DP else GLASS_HEIGHT_DP
         "minimal" -> if (currentLines == 1) MINIMAL_HEIGHT_ONE_LINE_DP else MINIMAL_HEIGHT_DP
         "vinyl" -> VINYL_HEIGHT_DP
-        "qqStatus" -> QQ_STATUS_HEIGHT_DP
-        "qqFloat" -> if (currentLines == 1) QQ_FLOAT_HEIGHT_ONE_LINE_DP else QQ_FLOAT_HEIGHT_DP
         // 迷你播放器使用固定高度，不受歌词行数设置影响。
         else -> MINI_HEIGHT_DP
     }
@@ -337,16 +327,11 @@ class MusicOverlayService : Service() {
         when (style) {
             "statusBar" -> {
                 layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
-                layout.y = statusBarBottomPx() + dp(8)
+                layout.y = statusBarBottomPx() + dp(4)
             }
             "transparent" -> {
                 layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
                 layout.y = statusBarBottomPx() + dp(36)
-            }
-            "qqStatus" -> {
-                // QQ 状态栏纯字紧贴状态栏下沿只留 2dp 缝（仍在安全区内不吞触摸），水平居中。
-                layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
-                layout.y = statusBarBottomPx() + dp(2)
             }
             else -> {
                 layout.x = (screenW - targetW - dp(12)).coerceAtLeast(0)
@@ -375,13 +360,17 @@ class MusicOverlayService : Service() {
     }
 
     /** 供 MusicHost 响应悬浮引擎的 resize 请求；参数是 Dart 逻辑像素宽高。 */
-    fun resizeWindow(width: Float, height: Float) {
+    fun resizeWindow(width: Float, height: Float, xLogical: Float? = null, yLogical: Float? = null) {
         // 窗口未挂载或正在关闭时直接报错，让悬浮界面能显示可读提示。
         if (isStopping || destroyed) throw IllegalStateException("音乐悬浮窗正在关闭。")
         val layout = parameters ?: throw IllegalStateException("音乐悬浮窗尚未挂载。")
         val container = window ?: throw IllegalStateException("音乐悬浮窗窗口已不存在。")
         layout.width = dp(width.roundToInt().coerceAtLeast(1))
         layout.height = dp(height.roundToInt().coerceAtLeast(1))
+        val density = resources.displayMetrics.density
+        // 状态栏歌词由滑块指定左上角坐标；未传坐标时保留用户已拖好的位置。
+        if (xLogical != null) layout.x = (xLogical * density).roundToInt()
+        if (yLogical != null) layout.y = (yLogical * density).roundToInt()
         clampToScreen(layout)
         // 按请求尺寸更新原生窗口，失败时把原因回传给悬浮 Dart 界面。
         try {
@@ -497,6 +486,33 @@ class MusicOverlayService : Service() {
      * 之后每次 MOVE 直接按手指屏幕绝对坐标 rawX/rawY 相对按下点的偏移设置窗口 x/y，
      * 不经 MethodChannel 排队、不做增量累加，也不受窗口移动后 Flutter 局部坐标变化影响。
      */
+    // 交互锁定与可拖区域边界（由悬浮 Dart 经 setOverlayInteraction 下发）。
+    @Volatile private var dragLocked = false
+    @Volatile private var dragBottomLimitPx: Float? = null
+
+    /** 设置拖动锁定与顶部可拖动区域底边（逻辑像素转物理像素；底部控制面板区域不拦截滑动）。 */
+    fun setOverlayInteraction(locked: Boolean, dragBottomLogical: Float?) {
+        dragLocked = locked
+        dragBottomLimitPx = dragBottomLogical?.let { it * resources.displayMetrics.density }
+    }
+
+    /** 给悬浮 Dart 返回屏幕宽高的逻辑像素与状态栏下沿逻辑像素，便于按设置滑块计算固定坐标。 */
+    fun overlayMetricsMap(): Map<String, Any> {
+        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+        var screenW = resources.displayMetrics.widthPixels.toFloat()
+        var screenH = resources.displayMetrics.heightPixels.toFloat()
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bounds = manager.currentWindowMetrics.bounds
+            screenW = bounds.width().toFloat()
+            screenH = bounds.height().toFloat()
+        }
+        return mapOf(
+            "screenWidth" to (screenW / density).toDouble(),
+            "screenHeight" to (screenH / density).toDouble(),
+            "statusBarBottom" to (statusBarBottomPx() / density).toDouble(),
+        )
+    }
+
     private inner class OverlayDragContainer(context: Context) : FrameLayout(context) {
         private var dragging = false
         private var downRawX = 0f
@@ -521,11 +537,15 @@ class MusicOverlayService : Service() {
                     return false
                 }
             }
+            // 状态栏歌词永远固定位置不可手拖；桌面歌词锁定后也不可拖（点击照常传给 Flutter）。
+            if (currentStyle == "statusBar" || dragLocked) {
+                dragging = false
+                return false
+            }
             if (dragging) return true
-            // 桌面歌词中部保留了纯文本歌词滚动区，只允许从顶部 24dp 把手起拖；
-            // 其它七种样式没有滚动视图，整窗任意位置按住滑动都可拖动（单击按钮不受影响）。
-            val canStartHere = currentStyle != "lyrics" || ev.y <= dp(24).toFloat()
-            if (!canStartHere) return false
+            // 桌面歌词展开控制台后，只限制歌词文字区可起拖；控制台内的滑块和按钮完全不拦截。
+            val limitBottom = dragBottomLimitPx
+            if (limitBottom != null && ev.y > limitBottom) return false
             val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
             if (kotlin.math.abs(ev.rawX - downRawX) > slop || kotlin.math.abs(ev.rawY - downRawY) > slop) {
                 dragging = true

@@ -54,6 +54,37 @@ class MusicOverlayPlatform {
     });
   }
 
+  /// 请求原生调整窗口尺寸，并可选指定左上角坐标（状态栏歌词滑块定位用，单位逻辑像素）。
+  static Future<void> resizeAt(
+    double width,
+    double height, {
+    double? x,
+    double? y,
+  }) async {
+    await channel.invokeMethod<void>('resize', <String, Object?>{
+      'width': width,
+      'height': height,
+      'x': ?x,
+      'y': ?y,
+    });
+  }
+
+  /// 同步原生拖动锁定状态与顶部可拖动区域高度（逻辑像素；展开控制台时限制滑块区不被拦截）。
+  static Future<void> setOverlayInteraction({
+    required bool locked,
+    double? dragBottom,
+  }) async {
+    await channel.invokeMethod<void>('setOverlayInteraction', <String, Object?>{
+      'locked': locked,
+      'dragBottom': dragBottom,
+    });
+  }
+
+  /// 把悬浮控制台里改过的参数推给原生宿主，同步回主界面并落库。
+  static Future<void> pushOverlayConfig(Map<String, Object?> config) async {
+    await channel.invokeMethod<void>('updateOverlayConfig', config);
+  }
+
   /// 关闭悬浮窗；音乐继续播放。
   static Future<void> hide() async {
     await channel.invokeMethod<void>('hideOverlay');
@@ -99,6 +130,32 @@ class MusicOverlayController extends ChangeNotifier {
 
   /// 最近一条错误提示；显示在悬浮窗顶部一行。
   String? _error;
+
+  /// 状态栏歌词参数（来自主界面下发或本地默认）。
+  StatusBarLyricConfig _statusConfig = const StatusBarLyricConfig();
+
+  /// 桌面歌词参数（字号、颜色、锁定）。
+  DesktopLyricConfig _desktopConfig = const DesktopLyricConfig();
+
+  /// 桌面歌词当前是否已展开控制面板。
+  bool _desktopExpanded = false;
+
+  /// 屏幕逻辑宽与状态栏下沿逻辑 y 坐标（ready 时原生下发，用于计算状态栏歌词固定坐标）。
+  double _screenWidth = 360.0;
+  double _statusBarBottom = 24.0;
+
+  /// 对外只读 getter：状态栏配置、桌面配置、桌面控制台是否展开。
+  StatusBarLyricConfig get statusConfig => _statusConfig;
+  DesktopLyricConfig get desktopConfig => _desktopConfig;
+  bool get desktopExpanded => _desktopExpanded;
+
+  /// 桌面歌词顶部纯歌词区域高度（与 _LyricsOverlay 展开面板偏移严格一致，展开时原生拖动区不超过它）。
+  double get desktopLyricHeight {
+    final double fs = _desktopConfig.fontSize;
+    return _lyricsLines == 2
+        ? (fs * 2.8 + 28).clamp(72.0, 180.0).toDouble()
+        : (fs * 1.7 + 22).clamp(50.0, 120.0).toDouble();
+  }
 
   /// 最近解析的歌词原文、时间轴结果与纯文本全文，避免高频重建重复解析。
   String? _lrcSource;
@@ -210,6 +267,16 @@ class MusicOverlayController extends ChangeNotifier {
     final Map<String, Object?>? snapshot = _asMap(ready?['state']);
     // 有历史快照时先合并，避免悬浮窗首帧显示空白。
     if (snapshot != null) _applyState(snapshot, notify: false);
+    // 读取原生下发的两份参数配置与屏幕度量。
+    final Map<String, Object?>? cfg = _asMap(ready?['config']);
+    _statusConfig = StatusBarLyricConfig.fromJson(_asMap(cfg?['statusBar']));
+    _desktopConfig = DesktopLyricConfig.fromJson(_asMap(cfg?['desktop']));
+    final Map<String, Object?>? metrics = _asMap(ready?['metrics']);
+    _screenWidth =
+        (metrics?['screenWidth'] as num?)?.toDouble() ?? _screenWidth;
+    _statusBarBottom =
+        (metrics?['statusBarBottom'] as num?)?.toDouble() ?? _statusBarBottom;
+    _desktopExpanded = false;
     unawaited(_resizeForStyle());
     notifyListeners();
   }
@@ -230,8 +297,21 @@ class MusicOverlayController extends ChangeNotifier {
         _style = MusicOverlayStyle.fromId(
           styleId is String ? styleId : null,
         );
+        _desktopExpanded = false;
         unawaited(_resizeForStyle());
         notifyListeners();
+        return null;
+      // 主界面滑块实时下发的状态栏/桌面歌词参数。
+      case 'overlayConfig':
+        final Map<String, Object?>? cfg = _asMap(call.arguments);
+        if (cfg != null) {
+          _statusConfig = StatusBarLyricConfig.fromJson(
+            _asMap(cfg['statusBar']),
+          );
+          _desktopConfig = DesktopLyricConfig.fromJson(_asMap(cfg['desktop']));
+          unawaited(_resizeForStyle());
+          notifyListeners();
+        }
         return null;
       // 主界面切换了歌词行数：立即重排歌词并调整窗口高度。
       case 'lines':
@@ -287,36 +367,90 @@ class MusicOverlayController extends ChangeNotifier {
     }
   }
 
-  /// 按当前样式与歌词行数请求窗口尺寸；尺寸与原生 styleWidthDp/styleHeightDp 保持一致。
+  /// 点击桌面歌词文字：展开或收起下方的控制面板（窗口高度随之增减）。
+  void toggleDesktopExpanded() {
+    if (_style != MusicOverlayStyle.lyrics) return;
+    _desktopExpanded = !_desktopExpanded;
+    unawaited(_resizeForStyle());
+    notifyListeners();
+  }
+
+  /// 悬浮控制台里修改桌面歌词参数：本地即时生效，同时回传宿主同步主界面并落库。
+  void updateDesktopConfig(DesktopLyricConfig next) {
+    _desktopConfig = next;
+    unawaited(_resizeForStyle());
+    notifyListeners();
+    unawaited(
+      MusicOverlayPlatform.pushOverlayConfig(<String, Object?>{
+        'statusBar': _statusConfig.toJson(),
+        'desktop': _desktopConfig.toJson(),
+      }).catchError((Object _) {}),
+    );
+  }
+
+  /// 按当前样式、行数与参数计算窗口尺寸并同步原生拖动锁定配置。
   Future<void> _resizeForStyle() async {
     final bool twoLines = _lyricsLines == 2;
-    final double width = switch (_style) {
-      MusicOverlayStyle.lyrics => 330,
-      MusicOverlayStyle.transparent => 350,
-      MusicOverlayStyle.statusBar => 340,
-      MusicOverlayStyle.mini => 280,
-      MusicOverlayStyle.pill => 340,
-      MusicOverlayStyle.glass => 340,
-      MusicOverlayStyle.minimal => 340,
-      MusicOverlayStyle.vinyl => 336,
-      MusicOverlayStyle.qqStatus => 300,
-      MusicOverlayStyle.qqFloat => 320,
-    };
-    final double height = switch (_style) {
-      MusicOverlayStyle.lyrics => twoLines ? 216 : 196,
-      MusicOverlayStyle.transparent => twoLines ? 80 : 52,
-      MusicOverlayStyle.statusBar => 40,
-      MusicOverlayStyle.mini => 172,
-      MusicOverlayStyle.pill => 72,
-      MusicOverlayStyle.glass => twoLines ? 194 : 176,
-      MusicOverlayStyle.minimal => twoLines ? 130 : 96,
-      MusicOverlayStyle.vinyl => 176,
-      MusicOverlayStyle.qqStatus => 30,
-      MusicOverlayStyle.qqFloat => twoLines ? 170 : 150,
-    };
+    // 交互参数：状态栏固定锁定不可拖；桌面歌词受 locked 控制且展开控制台时只让顶部歌词区起拖。
+    bool locked = false;
+    double? dragBottom;
     // 把计算好的尺寸交给原生服务更新窗口；尺寸调整失败只显示提示，不改变当前布局。
     try {
-      await MusicOverlayPlatform.resize(width, height);
+      if (_style == MusicOverlayStyle.statusBar) {
+        // 状态栏歌词：宽高与左上角完全由参数滑块算出（不受手指拖动改变）。
+        final double screenW = _screenWidth > 120 ? _screenWidth : 360.0;
+        final double w = ((screenW - 16) * _statusConfig.widthRatio)
+            .clamp(90.0, screenW - 16)
+            .toDouble();
+        final double h = (_statusConfig.fontSize * 1.5 + 8)
+            .clamp(24.0, 56.0)
+            .toDouble();
+        final double travel = ((screenW - w - 16) / 2).clamp(0.0, 500.0);
+        final double baseX = switch (_statusConfig.align) {
+          'left' => 8.0,
+          'right' => screenW - w - 8.0,
+          _ => (screenW - w) / 2,
+        };
+        final double x = baseX + (_statusConfig.hOffset - 0.5) * 2 * travel;
+        final double y = _statusBarBottom + _statusConfig.vOffset * 150.0;
+        locked = true;
+        await MusicOverlayPlatform.resizeAt(w, h, x: x, y: y);
+      } else if (_style == MusicOverlayStyle.lyrics) {
+        // 桌面歌词：透明文字区高度随字号与行数自适应；展开控制台时在下方额外增加 182 高度。
+        final double lyricH = desktopLyricHeight;
+        final double h = _desktopExpanded ? lyricH + 182.0 : lyricH;
+        locked = _desktopConfig.locked;
+        dragBottom = _desktopExpanded ? lyricH : null;
+        await MusicOverlayPlatform.resize(340, h);
+      } else {
+        final double width = switch (_style) {
+          MusicOverlayStyle.transparent => 350,
+          MusicOverlayStyle.mini => 280,
+          MusicOverlayStyle.pill => 340,
+          MusicOverlayStyle.glass => 340,
+          MusicOverlayStyle.minimal => 340,
+          MusicOverlayStyle.vinyl => 336,
+          // 其余分支上面已单独处理，这里兜底宽度。
+          _ => 330,
+        };
+        final double height = switch (_style) {
+          MusicOverlayStyle.transparent => twoLines ? 80 : 52,
+          MusicOverlayStyle.mini => 172,
+          MusicOverlayStyle.pill => 72,
+          MusicOverlayStyle.glass => twoLines ? 194 : 176,
+          MusicOverlayStyle.minimal => twoLines ? 130 : 96,
+          MusicOverlayStyle.vinyl => 176,
+          _ => 160,
+        };
+        await MusicOverlayPlatform.resize(width, height);
+      }
+      // 尺寸确定后同步原生拖动锁定与可拖区域，防止展开面板内的滑块拖动被当成移动窗口。
+      unawaited(
+        MusicOverlayPlatform.setOverlayInteraction(
+          locked: locked,
+          dragBottom: dragBottom,
+        ),
+      );
     } catch (error) {
       // 尺寸调整失败只显示在悬浮窗内，当前布局仍按固定逻辑尺寸渲染。
       _error = '调整悬浮窗尺寸失败：$error';
@@ -464,18 +598,14 @@ class _OverlayBody extends StatelessWidget {
       animation: controller,
       builder: (BuildContext context, Widget? child) {
         final Widget content = switch (controller.style) {
-          // 桌面歌词卡片。
-          MusicOverlayStyle.lyrics => _OverlayFrame(
-            controller: controller,
-            error: controller.error,
-            child: _LyricsOverlay(controller: controller),
-          ),
-          // 透明歌词：无背景纯描边文字，按住文字直接拖动。
+          // 桌面歌词：透明背景歌词文字，点击展开/收起控制台。
+          MusicOverlayStyle.lyrics => _LyricsOverlay(controller: controller),
+          // 透明歌词：无背景纯描边文字，按住文字直接滑动拖动。
           MusicOverlayStyle.transparent => _TransparentLyricsOverlay(
             controller: controller,
           ),
-          // 状态栏歌词：半透明深色小胶囊，位于状态栏下方且按住即可移动。
-          MusicOverlayStyle.statusBar => _StatusBarPillOverlay(
+          // 状态栏歌词：固定位置不可手拖的小字纯字，由参数面板滑块控制位置与外观。
+          MusicOverlayStyle.statusBar => _StatusBarTextOverlay(
             controller: controller,
           ),
           // 极光胶囊新样式。
@@ -523,28 +653,6 @@ class _OverlayBody extends StatelessWidget {
               ],
             ),
             child: _VinylOverlay(controller: controller),
-          ),
-          // QQ 状态栏纯字：无背景纯描边字 + QQ 绿小圆点，紧贴状态栏下沿、按住即可拖。
-          MusicOverlayStyle.qqStatus => _QqStatusTextOverlay(
-            controller: controller,
-          ),
-          // QQ 经典悬浮词：墨黑半透明卡 + QQ 绿高亮当前句，套 _OverlayFrame 顶部把手外框。
-          MusicOverlayStyle.qqFloat => _OverlayFrame(
-            controller: controller,
-            error: controller.error,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: <Color>[Color(0xEC101215), Color(0xEC181C22)],
-              ),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0x4031C27C)),
-              boxShadow: const <BoxShadow>[
-                BoxShadow(color: Color(0x73000000), blurRadius: 18, offset: Offset(0, 8)),
-              ],
-            ),
-            child: _QqFloatLyricsOverlay(controller: controller),
           ),
           // 迷你播放器默认卡片。
           MusicOverlayStyle.mini => _OverlayFrame(
@@ -778,175 +886,278 @@ class _MiniOverlay extends StatelessWidget {
   }
 }
 
-/// 桌面歌词：当前句、下一句与一排播放控制，适合跟唱或看词。
+/// QQ 风格桌面歌词：平时只有透明背景的歌词文字；点击文字展开/收起下方控制台。
+/// 控制台含上一首/播放暂停/下一首、固定位置（锁定/解锁）、字号滑块、颜色色板与收起/关闭按钮。
 class _LyricsOverlay extends StatelessWidget {
-  /// 构造桌面歌词；歌词文本由控制器按播放位置计算。
+  /// 构造桌面歌词；状态与参数来自 [controller]。
   const _LyricsOverlay({required this.controller});
 
   /// 悬浮窗状态控制器。
   final MusicOverlayController controller;
 
-  /// 桌面歌词布局。
+  /// 构建上半部透明歌词区与下半部可展开控制台；歌词区高度严格用 controller.desktopLyricHeight 与窗口同步。
   @override
   Widget build(BuildContext context) {
-    final double progress = _progress(controller);
-    final int lines = controller.lyricsLines;
-    final String? current = controller.currentLyric;
-    final String? next = controller.nextLyric;
-    final bool hasLyrics = controller.lyrics != null;
-    final String? plainLyrics = controller.plainLyricsText;
-    // 顶部放歌曲信息与关闭按钮，中间突出当前歌词，底部保留播放控制与进度。
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 8, 10),
+    final DesktopLyricConfig cfg = controller.desktopConfig;
+    final bool twoLines = controller.lyricsLines == 2;
+    final Color lyricColor = _colorFromHex(cfg.colorHex);
+    final List<Shadow> shadows = _lyricReadableShadows(lyricColor);
+    final String? plain = controller.plainLyricsText;
+    String firstLine = _mainLyricText(controller);
+    String? secondLine = controller.nextLyric;
+    if (plain != null) {
+      // 纯文本歌词没有时间轴，取前两行展示（最多两行，行数切换控制是否显示第二行）。
+      final List<String> rows = plain
+          .split('\n')
+          .where((String s) => s.trim().isNotEmpty)
+          .toList();
+      if (rows.isNotEmpty) firstLine = rows.first;
+      secondLine = rows.length > 1 ? rows[1] : null;
+    }
+    return Material(
+      color: Colors.transparent,
       child: Column(
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              _OverlayCover(
-                path: controller.coverPath,
-                size: 34,
-                onTap: controller.openApp,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: InkWell(
-                  onTap: controller.openApp,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        controller.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
+          // 上半部：纯透明背景歌词文字；点击切换控制台展开/收起（原生超过滑动阈值后才视为拖动）。
+          SizedBox(
+            height: controller.desktopLyricHeight,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: controller.toggleDesktopExpanded,
+              child: Container(
+                color: Colors.transparent,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      controller.error ?? firstLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: controller.error == null
+                            ? lyricColor
+                            : const Color(0xFFFFB4AB),
+                        fontSize: cfg.fontSize,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                        shadows: shadows,
                       ),
+                    ),
+                    if (twoLines && secondLine != null && controller.error == null) ...<Widget>[
+                      const SizedBox(height: 2),
                       Text(
-                        controller.artist,
+                        secondLine,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white60,
-                          fontSize: 11,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: lyricColor.withValues(alpha: 0.72),
+                          fontSize: (cfg.fontSize * 0.62).clamp(10.0, 22.0),
+                          fontWeight: FontWeight.w500,
+                          height: 1.2,
+                          shadows: shadows,
                         ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
               ),
-              _OverlayIconButton(
-                tooltip: '关闭悬浮窗',
-                icon: Icons.close,
-                onPressed: controller.hideOverlay,
-              ),
-            ],
+            ),
           ),
-          Expanded(
-            // 纯文本歌词没有时间轴，静态显示全文；有时间轴才显示当前句和下一句。
-            child: plainLyrics != null
-                ? SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 4,
-                    ),
-                    child: Text(
-                      plainLyrics,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                        height: 1.4,
+          // 下半部：仅在展开时挂载控制台面板（窗口高度同步多出 182dp）。
+          if (controller.desktopExpanded)
+            SizedBox(
+              height: 182,
+              child: _DesktopControlPanel(controller: controller),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 桌面歌词展开后的控制台面板；原生已限制底部区域不拦截拖动，内部滑块与按钮可直接操作。
+class _DesktopControlPanel extends StatelessWidget {
+  /// 构造控制台；状态来自 [controller]。
+  const _DesktopControlPanel({required this.controller});
+
+  /// QQ 绿强调色。
+  static const Color accent = Color(0xFF31C27C);
+
+  /// 悬浮控制器。
+  final MusicOverlayController controller;
+
+  /// 构建切歌、锁定、字号与颜色四组控件。
+  @override
+  Widget build(BuildContext context) {
+    final DesktopLyricConfig cfg = controller.desktopConfig;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 4),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xEB181D28),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: <Widget>[
+            // 第一行：上一首 / 播放暂停 / 下一首 + 固定位置锁定开关 + 收起 + 关闭悬浮窗。
+            Row(
+              children: <Widget>[
+                _OverlayIconButton(
+                  tooltip: '上一首',
+                  icon: Icons.skip_previous,
+                  onPressed: controller.previous,
+                ),
+                IconButton(
+                  tooltip: controller.playing ? '暂停' : '播放',
+                  onPressed: () => unawaited(controller.toggle()),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                  iconSize: 20,
+                  style: IconButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: const Color(0xFF102015),
+                  ),
+                  icon: Icon(controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                ),
+                _OverlayIconButton(
+                  tooltip: '下一首',
+                  icon: Icons.skip_next,
+                  onPressed: controller.next,
+                ),
+                const Spacer(),
+                // 固定位置开关：锁定后歌词拖不动，解锁后按住上方歌词文字可拖动窗口。
+                InkWell(
+                  onTap: () => controller.updateDesktopConfig(
+                    cfg.copyWith(locked: !cfg.locked),
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: cfg.locked
+                          ? accent.withValues(alpha: 0.22)
+                          : Colors.white.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: cfg.locked ? accent : Colors.white24,
                       ),
                     ),
-                  )
-                : Center(
-                    child: Column(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
+                        Icon(
+                          cfg.locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+                          size: 13,
+                          color: cfg.locked ? accent : Colors.white,
+                        ),
+                        const SizedBox(width: 3),
                         Text(
-                          lines == 1
-                              ? (current ??
-                                    next ??
-                                    (hasLyrics
-                                        ? '…'
-                                        : '暂无歌词（请先导入 .lrc / .txt / .qrc）'))
-                              : (current ??
-                                    (hasLyrics
-                                        ? '…'
-                                        : '暂无歌词（请先导入 .lrc / .txt / .qrc）')),
-                          maxLines: lines == 1 ? 1 : 2,
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
+                          cfg.locked ? '已固定' : '可移动',
                           style: TextStyle(
-                            color: hasLyrics ? Colors.white : Colors.white54,
-                            fontSize: 17,
+                            fontSize: 10.5,
+                            color: cfg.locked ? accent : Colors.white,
                             fontWeight: FontWeight.w600,
-                            height: 1.3,
                           ),
                         ),
-                        // 下一句只在有歌词时显示，帮助跟唱时提前看词。
-                        if (lines == 2 && next != null) ...<Widget>[
-                          const SizedBox(height: 4),
-                          Text(
-                            next,
-                            maxLines: 1,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white38,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
-          ),
-          // 底部控制区与迷你播放器一致：切歌、播放暂停、进度与时间。
-          Row(
-            children: <Widget>[
-              _OverlayIconButton(
-                tooltip: '上一首',
-                icon: Icons.skip_previous,
-                onPressed: controller.previous,
-              ),
-              _OverlayIconButton(
-                tooltip: controller.playing ? '暂停' : '播放',
-                icon: controller.playing ? Icons.pause : Icons.play_arrow,
-                filled: true,
-                onPressed: controller.toggle,
-              ),
-              _OverlayIconButton(
-                tooltip: '下一首',
-                icon: Icons.skip_next,
-                onPressed: controller.next,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 3,
-                    backgroundColor: Colors.white24,
-                    valueColor: const AlwaysStoppedAnimation<Color>(
-                      Colors.white,
+                ),
+                _OverlayIconButton(
+                  tooltip: '收起面板',
+                  icon: Icons.keyboard_arrow_up,
+                  onPressed: () async => controller.toggleDesktopExpanded(),
+                ),
+                IconButton(
+                  tooltip: '关闭桌面歌词',
+                  onPressed: controller.hideOverlay,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 28, height: 30),
+                  iconSize: 16,
+                  color: Colors.white60,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            // 第二行：字号滑块（14..40）。
+            Row(
+              children: <Widget>[
+                const Icon(Icons.format_size, size: 18, color: Colors.white70),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: accent,
+                      inactiveTrackColor: Colors.white24,
+                      thumbColor: Colors.white,
+                      overlayColor: accent.withValues(alpha: 0.2),
+                      trackHeight: 3,
+                    ),
+                    child: Slider(
+                      value: cfg.fontSize,
+                      min: 14,
+                      max: 40,
+                      divisions: 26,
+                      onChanged: (double value) => controller.updateDesktopConfig(
+                        cfg.copyWith(fontSize: value),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                formatMusicDuration(controller.positionMs),
-                style: const TextStyle(color: Colors.white54, fontSize: 10),
-              ),
-            ],
-          ),
-        ],
+                SizedBox(
+                  width: 30,
+                  child: Text(
+                    '${cfg.fontSize.round()}',
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+            // 第三行：颜色色板圆点（点击即改歌词颜色并落库）。
+            Row(
+              children: <Widget>[
+                const Icon(Icons.palette_outlined, size: 16, color: Colors.white70),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      for (final String hex in lyricColorHexes)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => controller.updateDesktopConfig(
+                            cfg.copyWith(colorHex: hex),
+                          ),
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: _colorFromHex(hex),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: cfg.colorHex.toUpperCase() == hex
+                                    ? accent
+                                    : Colors.white38,
+                                width: cfg.colorHex.toUpperCase() == hex ? 2.5 : 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1063,50 +1274,76 @@ class _TransparentLyricsOverlay extends StatelessWidget {
   }
 }
 
-/// 状态栏歌词胶囊：半透深黑小圆角胶囊，单行歌词；整块胶囊挂拖动，默认在状态栏下方居中且可随意拖走。
-class _StatusBarPillOverlay extends StatelessWidget {
-  /// 构造状态栏胶囊；状态来自 [controller]。
-  const _StatusBarPillOverlay({required this.controller});
+/// QQ 状态栏歌词：固定在状态栏附近的小字纯字（原生不拦截/不拖动），外观由 StatusBarLyricConfig 全量控制。
+class _StatusBarTextOverlay extends StatelessWidget {
+  /// 构造状态栏歌词组件；状态与参数来自 [controller]。
+  const _StatusBarTextOverlay({required this.controller});
 
   /// 悬浮控制器。
   final MusicOverlayController controller;
 
-  /// 构建 40px 高的单行胶囊，内边距与圆角保证文字居中不溢出；拖动由原生容器接管。
+  /// 构建单字状态栏歌词：透明度为 0 时完全无底纯字，点击按开关播放暂停。
   @override
   Widget build(BuildContext context) {
+    final StatusBarLyricConfig cfg = controller.statusConfig;
+    // 暂停时若未开启「暂停时显示歌词/歌名」，只保留透明空区域，不显示文字。
+    final String text = (!controller.playing && !cfg.showWhenPaused)
+        ? ''
+        : (cfg.contentMode == 'title'
+              ? controller.title
+              : (controller.error ?? _mainLyricText(controller)));
+    final Color textColor = controller.error == null
+        ? _colorFromHex(cfg.colorHex)
+        : const Color(0xFFFFB4AB);
+    final bool lightText = textColor.computeLuminance() > 0.45;
+    final List<Shadow> shadows = cfg.opacity > 0.25 && !lightText
+        ? const <Shadow>[]
+        : (lightText
+              ? const <Shadow>[
+                  Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(-0.8, -0.8)),
+                  Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(0.8, 0.8)),
+                  Shadow(color: Colors.black54, blurRadius: 4, offset: Offset(0, 1)),
+                ]
+              : const <Shadow>[
+                  Shadow(color: Colors.white70, blurRadius: 3, offset: Offset(0, 0)),
+                ]);
+    final TextAlign align = switch (cfg.align) {
+      'left' => TextAlign.left,
+      'right' => TextAlign.right,
+      _ => TextAlign.center,
+    };
     return Material(
       color: Colors.transparent,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xBD171B26),
-          borderRadius: BorderRadius.circular(19),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 2)),
-          ],
-        ),
-        child: Row(
-          children: <Widget>[
-            const Icon(Icons.music_note_rounded, size: 15, color: Color(0xFF9ECBFF)),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                controller.error ?? _mainLyricText(controller),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: controller.error == null
-                      ? Colors.white
-                      : const Color(0xFFFFB4AB),
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  height: 1.15,
-                ),
-              ),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          // 仅在设置里开启「点击播放暂停」时点击才切播放暂停；不影响系统层触摸。
+          if (cfg.tapToPause) unawaited(controller.toggle());
+        },
+        child: Container(
+          width: double.infinity,
+          height: double.infinity,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: cfg.opacity <= 0.005
+                ? Colors.transparent
+                : Colors.black.withValues(alpha: (cfg.opacity * 0.78).clamp(0.0, 0.85)),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: align,
+            style: TextStyle(
+              color: textColor,
+              fontSize: cfg.fontSize,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+              shadows: shadows,
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1772,236 +2009,24 @@ class _VinylDiscState extends State<_VinylDisc>
   }
 }
 
-/// QQ 状态栏纯字：参考 QQ 音乐状态栏歌词的无底色细条外观——QQ 绿小圆点 + 纯白描边 14.5px 字，30px 薄窗口。
-class _QqStatusTextOverlay extends StatelessWidget {
-  /// 构造 QQ 状态栏纯字组件。
-  const _QqStatusTextOverlay({required this.controller});
-
-  /// 悬浮控制器。
-  final MusicOverlayController controller;
-
-  /// 构建极简单行纯文字；背景完全透明，拖动由原生容器拦截处理。
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        color: Colors.transparent,
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        child: Row(
-          children: <Widget>[
-            // 6px QQ 绿圆点，代替厚重图标，呼应 QQ 音乐品牌色。
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: controller.playing
-                    ? const Color(0xFF31C27C)
-                    : Colors.white38,
-                boxShadow: const <BoxShadow>[
-                  BoxShadow(color: Colors.black54, blurRadius: 4),
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                controller.error ?? _mainLyricText(controller),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _outlineLyricStyle(14.5).copyWith(
-                  fontWeight: FontWeight.w600,
-                  height: 1.15,
-                  color: controller.error == null
-                      ? Colors.white
-                      : const Color(0xFFFFB4AB),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+/// 把 6 位 RRGGBB 颜色字符串解析为 Flutter Color；异常时返回白色兜底。
+Color _colorFromHex(String hex) {
+  final int? value = int.tryParse(hex, radix: 16);
+  return Color(value == null ? 0xFFFFFFFF : (0xFF000000 | value));
 }
 
-/// QQ 经典悬浮词内容：小封面与歌名行、QQ 绿高亮当前句（可配下一句）、QQ 绿播放圆钮与绿色进度线。
-class _QqFloatLyricsOverlay extends StatelessWidget {
-  /// 构造 QQ 经典悬浮词内容。
-  const _QqFloatLyricsOverlay({required this.controller});
-
-  /// QQ 音乐经典品牌绿。
-  static const Color qqGreen = Color(0xFF31C27C);
-
-  /// 悬浮控制器。
-  final MusicOverlayController controller;
-
-  /// 计算当前或纯文本首行歌词文本；无歌词时给占位提示。
-  String get _currentText {
-    final String? current = controller.currentLyric ?? controller.nextLyric;
-    if (current != null && current.isNotEmpty) return current;
-    final String? plain = controller.plainLyricsText;
-    if (plain != null && plain.isNotEmpty) return plain.split('\n').first;
-    return controller.title == '未在播放' ? '点播放跟随歌词' : controller.title;
-  }
-
-  /// 计算下一句歌词文本（纯文本时取第二行）；没有则返回 null 不占行。
-  String? get _nextText {
-    final String? next = controller.nextLyric;
-    if (next != null && next.isNotEmpty) return next;
-    final String? plain = controller.plainLyricsText;
-    if (plain != null) {
-      final List<String> rows = plain.split('\n').where((String s) => s.trim().isNotEmpty).toList();
-      if (rows.length > 1) return rows[1];
-    }
-    return null;
-  }
-
-  /// 构建卡片内容区布局；歌词居中弹性区，行数切换高度不溢出。
-  @override
-  Widget build(BuildContext context) {
-    final bool twoLines = controller.lyricsLines == 2;
-    final String? nextLine = _nextText;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 6, 10),
-      child: Column(
-        children: <Widget>[
-          // 顶部小封面与歌名歌手行。
-          Row(
-            children: <Widget>[
-              _OverlayCover(
-                path: controller.coverPath,
-                size: 32,
-                onTap: controller.openApp,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: InkWell(
-                  onTap: () => unawaited(controller.openApp()),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        controller.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        controller.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              _OverlayIconButton(
-                tooltip: '关闭悬浮窗',
-                icon: Icons.close,
-                onPressed: controller.hideOverlay,
-              ),
-            ],
-          ),
-          // 中部歌词：当前句 QQ 绿高亮加粗，下一句白色半透明。
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Text(
-                    controller.error ?? _currentText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: controller.error == null
-                          ? qqGreen
-                          : const Color(0xFFFFB4AB),
-                      fontSize: twoLines ? 17 : 18,
-                      fontWeight: FontWeight.w700,
-                      height: 1.25,
-                    ),
-                  ),
-                  if (twoLines && nextLine != null && controller.error == null) ...<Widget>[
-                    const SizedBox(height: 3),
-                    Text(
-                      nextLine,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Color(0xB3FFFFFF),
-                        fontSize: 12.5,
-                        height: 1.2,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          // 底部切歌按钮与 QQ 绿进度线；主播放键用 QQ 绿实心圆。
-          Row(
-            children: <Widget>[
-              _OverlayIconButton(
-                tooltip: '上一首',
-                icon: Icons.skip_previous,
-                onPressed: controller.previous,
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: controller.playing ? '暂停' : '播放',
-                onPressed: () => unawaited(controller.toggle()),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
-                iconSize: 20,
-                style: IconButton.styleFrom(
-                  backgroundColor: qqGreen,
-                  foregroundColor: const Color(0xFF102015),
-                ),
-                icon: Icon(controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
-              ),
-              const SizedBox(width: 4),
-              _OverlayIconButton(
-                tooltip: '下一首',
-                icon: Icons.skip_next,
-                onPressed: controller.next,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: LinearProgressIndicator(
-                    value: _progress(controller),
-                    minHeight: 3,
-                    backgroundColor: Colors.white24,
-                    valueColor: const AlwaysStoppedAnimation<Color>(qqGreen),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                formatMusicDuration(controller.positionMs),
-                style: const TextStyle(color: Colors.white54, fontSize: 10),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+/// 歌词可读性阴影：按颜色亮度决定用黑描边还是浅描边，深色字浅色字在壁纸上都尽量清晰。
+List<Shadow> _lyricReadableShadows(Color color) {
+  return color.computeLuminance() > 0.45
+      ? const <Shadow>[
+          Shadow(color: Colors.black87, blurRadius: 4, offset: Offset(-0.8, -0.8)),
+          Shadow(color: Colors.black87, blurRadius: 4, offset: Offset(0.8, 0.8)),
+          Shadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 1.5)),
+        ]
+      : const <Shadow>[
+          Shadow(color: Colors.white70, blurRadius: 4, offset: Offset(-1, -1)),
+          Shadow(color: Colors.white70, blurRadius: 4, offset: Offset(1, 1)),
+        ];
 }
 
 /// 透明歌词文字样式：白字加多方向黑色阴影，保证在亮色或暗色壁纸上都能尽量看清。

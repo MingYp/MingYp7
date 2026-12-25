@@ -211,6 +211,56 @@ class MusicController extends ChangeNotifier {
   bool get exportBusy => _exportBusy;
   String get exportProgressText => _exportProgressText;
 
+  /// 状态栏歌词专属参数（存 music_prefs，与悬浮窗实时双向同步）。
+  StatusBarLyricConfig _statusBarConfig = const StatusBarLyricConfig();
+
+  /// 桌面歌词专属参数（字号、颜色、固定位置锁定）。
+  DesktopLyricConfig _desktopConfig = const DesktopLyricConfig();
+
+  /// 两份配置的只读 getter。
+  StatusBarLyricConfig get statusBarConfig => _statusBarConfig;
+  DesktopLyricConfig get desktopConfig => _desktopConfig;
+
+  /// 更新状态栏歌词参数：本地生效、落库并推送给原生悬浮窗。
+  Future<void> updateStatusBarConfig(StatusBarLyricConfig next) async {
+    _statusBarConfig = next;
+    notifyListeners();
+    try {
+      await MusicRepository.saveStatusBarConfig(next);
+    } catch (error) {
+      _error = '保存状态栏歌词设置失败：$error';
+    }
+    await _pushOverlayConfig();
+  }
+
+  /// 重置状态栏歌词参数到默认。
+  Future<void> resetStatusBarConfig() =>
+      updateStatusBarConfig(const StatusBarLyricConfig());
+
+  /// 更新桌面歌词参数（字号/颜色/锁定）：本地生效、落库并推送悬浮窗。
+  Future<void> updateDesktopConfig(DesktopLyricConfig next) async {
+    _desktopConfig = next;
+    notifyListeners();
+    try {
+      await MusicRepository.saveDesktopConfig(next);
+    } catch (error) {
+      _error = '保存桌面歌词设置失败：$error';
+    }
+    await _pushOverlayConfig();
+  }
+
+  /// 把两份配置推给原生宿主保存并转发到悬浮引擎；失败只记日志不打断滑块调节。
+  Future<void> _pushOverlayConfig() async {
+    try {
+      await MusicPlatform.updateOverlayConfig(<String, Object?>{
+        'statusBar': _statusBarConfig.toJson(),
+        'desktop': _desktopConfig.toJson(),
+      });
+    } catch (error) {
+      debugPrint('同步悬浮配置失败：$error');
+    }
+  }
+
   /// 正在执行「取链后开播/跳过错曲」任务的 path 集合，避免原生事件重复触发并发跳曲。
   final Set<String> _onlineItemJobs = <String>{};
 
@@ -420,6 +470,10 @@ class MusicController extends ChangeNotifier {
       final String? storedCookie = await MusicRepository.loadQqCookie();
       final Map<String, String> downloadMap =
           await MusicRepository.loadQqDownloadMap();
+      final StatusBarLyricConfig statusCfg =
+          await MusicRepository.loadStatusBarConfig();
+      final DesktopLyricConfig desktopCfg =
+          await MusicRepository.loadDesktopConfig();
       _tracks
         ..clear()
         ..addAll(stored);
@@ -429,6 +483,8 @@ class MusicController extends ChangeNotifier {
       _overlayStyle = style;
       _playMode = mode;
       _lyricsLines = lines;
+      _statusBarConfig = statusCfg;
+      _desktopConfig = desktopCfg;
       // 恢复上次保存的 QQ Cookie 快照并同步登录状态标记。
       _setQqCookieInternal(storedCookie ?? '');
     } catch (error) {
@@ -452,6 +508,8 @@ class MusicController extends ChangeNotifier {
       // 通道失败保留本地列表，页面仍可展示并可稍后重试操作。
       _error ??= '连接音乐播放服务失败：$error';
     }
+    // 初始化末尾把已读取的配置推给原生宿主，保证随后打开悬浮窗首帧就拿到最新参数。
+    unawaited(_pushOverlayConfig());
     _loading = false;
     notifyListeners();
   }
@@ -475,6 +533,23 @@ class MusicController extends ChangeNotifier {
       case 'onlinePlayError':
         final Map<String, Object?>? args = _asMap(call.arguments);
         if (args != null) _handleOnlinePlayError(args);
+        return null;
+      // 悬浮控制台修改了桌面/状态栏参数：同步回主界面并落库（不再回推悬浮，避免回声循环）。
+      case 'overlayConfig':
+        final Map<String, Object?>? cfgMap = _asMap(call.arguments);
+        if (cfgMap != null) {
+          final StatusBarLyricConfig s = StatusBarLyricConfig.fromJson(
+            _asMap(cfgMap['statusBar']),
+          );
+          final DesktopLyricConfig d = DesktopLyricConfig.fromJson(
+            _asMap(cfgMap['desktop']),
+          );
+          _statusBarConfig = s;
+          _desktopConfig = d;
+          unawaited(MusicRepository.saveStatusBarConfig(s));
+          unawaited(MusicRepository.saveDesktopConfig(d));
+          notifyListeners();
+        }
         return null;
       // 悬浮窗显隐：仅更新标记，不影响播放。
       case 'overlayChanged':

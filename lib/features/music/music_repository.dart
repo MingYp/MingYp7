@@ -5,7 +5,8 @@
 // 对外入口：MusicRepository.loadTracks / importFile / saveLyrics / deleteTrack /
 //           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode /
 //           loadLyricsLines / saveLyricsLines / loadQqCookie / saveQqCookie / clearQqCookie /
-//           loadQqDownloadMap / saveQqDownloadMap。
+//           loadQqDownloadMap / saveQqDownloadMap、
+//           loadStatusBarConfig / saveStatusBarConfig / loadDesktopConfig / saveDesktopConfig。
 // 取舍：导入后只引用应用自己的副本，卸载前一直保留，不依赖系统选择器的临时 URI；
 //       标签读取失败不阻断导入，用文件名兜底，避免一首坏标签让整批文件都失败。
 // ─────────────────────────────────────────────────────────────
@@ -159,6 +160,43 @@ class MusicRepository {
   /// 保存悬浮窗样式；只写一个短字符串，不触碰歌曲表。
   static Future<void> saveOverlayStyle(MusicOverlayStyle style) =>
       _writePref('overlay_style', style.id);
+
+  /// 读取状态栏歌词参数；无记录或损坏 JSON 时返回默认小字纯字配置。
+  static Future<StatusBarLyricConfig> loadStatusBarConfig() async {
+    final String? raw = await _readPref('status_bar_config_v1');
+    if (raw == null || raw.isEmpty) return const StatusBarLyricConfig();
+    try {
+      final Object? decoded = jsonDecode(raw);
+      return StatusBarLyricConfig.fromJson(
+        decoded is Map ? decoded.cast<Object?, Object?>() : null,
+      );
+    } catch (_) {
+      // JSON 解析异常忽略并回落默认值。
+      return const StatusBarLyricConfig();
+    }
+  }
+
+  /// 保存状态栏歌词参数到 music_prefs（不改表结构）。
+  static Future<void> saveStatusBarConfig(StatusBarLyricConfig config) =>
+      _writePref('status_bar_config_v1', jsonEncode(config.toJson()));
+
+  /// 读取桌面歌词（透明可展开）参数；无记录或损坏 JSON 时返回默认配置。
+  static Future<DesktopLyricConfig> loadDesktopConfig() async {
+    final String? raw = await _readPref('desktop_lyric_config_v1');
+    if (raw == null || raw.isEmpty) return const DesktopLyricConfig();
+    try {
+      final Object? decoded = jsonDecode(raw);
+      return DesktopLyricConfig.fromJson(
+        decoded is Map ? decoded.cast<Object?, Object?>() : null,
+      );
+    } catch (_) {
+      return const DesktopLyricConfig();
+    }
+  }
+
+  /// 保存桌面歌词参数到 music_prefs（不改表结构）。
+  static Future<void> saveDesktopConfig(DesktopLyricConfig config) =>
+      _writePref('desktop_lyric_config_v1', jsonEncode(config.toJson()));
 
   /// 读取播放模式；没有保存过时返回列表循环。
   static Future<MusicPlayMode> loadPlayMode() async =>

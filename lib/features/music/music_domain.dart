@@ -199,6 +199,192 @@ String sanitizeMusicFileName(String name) {
 }
 // #endregion
 
+// #region QQ 参考悬浮样式专属参数模型
+/// 歌词可选颜色色板（6 位 RRGGBB 十六进制字符串，与 QQ 绿等预设色一致）。
+const List<String> lyricColorHexes = <String>[
+  '31C27C',
+  'EC6A9C',
+  '58B6E8',
+  '8B5CF6',
+  'E8A93B',
+  '222222',
+  'FFFFFF',
+];
+
+/// QQ 状态栏歌词参数：固定位置不可手拖，由左右/上下/宽度/透明度/字号滑块与颜色等控制。
+class StatusBarLyricConfig {
+  /// 构造状态栏歌词参数；默认贴合截图：小字 12、无底色透明度 0、居中、显示歌词。
+  const StatusBarLyricConfig({
+    this.tapToPause = false,
+    this.showWhenPaused = false,
+    this.contentMode = 'lyric',
+    this.align = 'center',
+    this.hOffset = 0.5,
+    this.vOffset = 0.03,
+    this.widthRatio = 0.55,
+    this.opacity = 0.0,
+    this.fontSize = 12.0,
+    this.colorHex = 'FFFFFF',
+  });
+
+  /// 点击歌词切换播放暂停；默认关闭。
+  final bool tapToPause;
+
+  /// 暂停时仍显示歌词/歌名；关闭时暂停后只留透明空窗。
+  final bool showWhenPaused;
+
+  /// 显示内容：`'lyric'` 歌词或 `'title'` 歌名。
+  final String contentMode;
+
+  /// 文字对齐方式：`'left'` 居左、`'center'` 居中、`'right'` 居右。
+  final String align;
+
+  /// 左右位置因子 0..1（0.5 表示按对齐基准居中，左右两端偏移到底）。
+  final double hOffset;
+
+  /// 上下位置因子 0..1（0 紧贴状态栏下沿，1 下移约 150dp）。
+  final double vOffset;
+
+  /// 窗口宽度占可用屏宽比例 0.25..1.0。
+  final double widthRatio;
+
+  /// 背景底衬不透明度 0..1（0 完全无底色纯文字，越大黑色底衬越实）。
+  final double opacity;
+
+  /// 字号 11..26（默认 12 小字号）。
+  final double fontSize;
+
+  /// 文字颜色 6 位 RRGGBB 十六进制。
+  final String colorHex;
+
+  /// 复制并修改部分字段。
+  StatusBarLyricConfig copyWith({
+    bool? tapToPause,
+    bool? showWhenPaused,
+    String? contentMode,
+    String? align,
+    double? hOffset,
+    double? vOffset,
+    double? widthRatio,
+    double? opacity,
+    double? fontSize,
+    String? colorHex,
+  }) {
+    return StatusBarLyricConfig(
+      tapToPause: tapToPause ?? this.tapToPause,
+      showWhenPaused: showWhenPaused ?? this.showWhenPaused,
+      contentMode: contentMode ?? this.contentMode,
+      align: align ?? this.align,
+      hOffset: hOffset ?? this.hOffset,
+      vOffset: vOffset ?? this.vOffset,
+      widthRatio: widthRatio ?? this.widthRatio,
+      opacity: opacity ?? this.opacity,
+      fontSize: fontSize ?? this.fontSize,
+      colorHex: colorHex ?? this.colorHex,
+    );
+  }
+
+  /// 转成可 JSON 编码与跨 MethodChannel 传输的 Map。
+  Map<String, Object?> toJson() => <String, Object?>{
+    'tapToPause': tapToPause,
+    'showWhenPaused': showWhenPaused,
+    'contentMode': contentMode,
+    'align': align,
+    'hOffset': hOffset,
+    'vOffset': vOffset,
+    'widthRatio': widthRatio,
+    'opacity': opacity,
+    'fontSize': fontSize,
+    'colorHex': colorHex,
+  };
+
+  /// 从 Map 恢复并钳制各数值到合法区间；字段缺失或类型不符用默认值兜底。
+  static StatusBarLyricConfig fromJson(Map<Object?, Object?>? map) {
+    if (map == null) return const StatusBarLyricConfig();
+    final String mode = map['contentMode'] is String
+        ? map['contentMode'] as String
+        : 'lyric';
+    final String al = map['align'] is String ? map['align'] as String : 'center';
+    final String rawColor = map['colorHex'] is String
+        ? (map['colorHex'] as String).toUpperCase()
+        : 'FFFFFF';
+    return StatusBarLyricConfig(
+      tapToPause: map['tapToPause'] == true,
+      showWhenPaused: map['showWhenPaused'] == true,
+      contentMode: mode == 'title' ? 'title' : 'lyric',
+      align: (al == 'left' || al == 'center' || al == 'right') ? al : 'center',
+      hOffset: _clampNum(map['hOffset'], 0.5, 0.0, 1.0),
+      vOffset: _clampNum(map['vOffset'], 0.03, 0.0, 1.0),
+      widthRatio: _clampNum(map['widthRatio'], 0.55, 0.25, 1.0),
+      opacity: _clampNum(map['opacity'], 0.0, 0.0, 1.0),
+      fontSize: _clampNum(map['fontSize'], 12.0, 11.0, 26.0),
+      colorHex: RegExp(r'^[0-9A-F]{6}$').hasMatch(rawColor) ? rawColor : 'FFFFFF',
+    );
+  }
+
+  /// 把动态数值钳制进闭区间。
+  static double _clampNum(Object? value, double def, double min, double max) {
+    final double v = value is num ? value.toDouble() : def;
+    return v.clamp(min, max).toDouble();
+  }
+}
+
+/// QQ 桌面歌词专属参数：透明底文字的字号、颜色与是否固定位置（锁定不可拖）。
+class DesktopLyricConfig {
+  /// 构造桌面歌词参数；默认 20 号白字、未锁定。
+  const DesktopLyricConfig({
+    this.fontSize = 20.0,
+    this.colorHex = 'FFFFFF',
+    this.locked = false,
+  });
+
+  /// 歌词字号 14..40。
+  final double fontSize;
+
+  /// 歌词颜色 6 位 RRGGBB。
+  final String colorHex;
+
+  /// 是否固定位置（true 时原生不拦截拖动，只能点击展开/收起控制台）。
+  final bool locked;
+
+  /// 复制并修改部分字段。
+  DesktopLyricConfig copyWith({
+    double? fontSize,
+    String? colorHex,
+    bool? locked,
+  }) {
+    return DesktopLyricConfig(
+      fontSize: fontSize ?? this.fontSize,
+      colorHex: colorHex ?? this.colorHex,
+      locked: locked ?? this.locked,
+    );
+  }
+
+  /// 转 Map 供 JSON 持久化与 MethodChannel 传输。
+  Map<String, Object?> toJson() => <String, Object?>{
+    'fontSize': fontSize,
+    'colorHex': colorHex,
+    'locked': locked,
+  };
+
+  /// 从 Map 恢复并做范围与颜色格式校验。
+  static DesktopLyricConfig fromJson(Map<Object?, Object?>? map) {
+    if (map == null) return const DesktopLyricConfig();
+    final double rawSize = map['fontSize'] is num
+        ? (map['fontSize'] as num).toDouble()
+        : 20.0;
+    final String rawColor = map['colorHex'] is String
+        ? (map['colorHex'] as String).toUpperCase()
+        : 'FFFFFF';
+    return DesktopLyricConfig(
+      fontSize: rawSize.clamp(14.0, 40.0).toDouble(),
+      colorHex: RegExp(r'^[0-9A-F]{6}$').hasMatch(rawColor) ? rawColor : 'FFFFFF',
+      locked: map['locked'] == true,
+    );
+  }
+}
+// #endregion
+
 // #region 导出 MP3 的纯规则与结果值对象
 /// 判断本地音频路径是否已经是 MP3（是则导出直接复制，不重编码损失音质）。
 bool isMp3MusicPath(String path) => path.toLowerCase().endsWith('.mp3');
@@ -270,13 +456,7 @@ enum MusicOverlayStyle {
   minimal,
 
   /// 黑胶唱片：播放时左侧黑胶缓缓旋转（内嵌封面），右侧歌词与切歌控制。
-  vinyl,
-
-  /// QQ 状态栏纯字：无底色极简单行歌词，QQ 绿小圆点 + 白字描边，紧贴状态栏下沿。
-  qqStatus,
-
-  /// QQ 经典悬浮词：半透明墨黑圆角卡 + QQ 绿高亮当前句 + 下一句浅色，带绿色播放键。
-  qqFloat;
+  vinyl;
 
   /// 稳定标识，写入本地设置并传给原生悬浮服务。
   String get id => name;
@@ -299,10 +479,6 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.minimal => '杂志大字',
     // 旋转黑胶封面卡片样式。
     MusicOverlayStyle.vinyl => '黑胶唱片',
-    // 无底纯字状态栏样式。
-    MusicOverlayStyle.qqStatus => 'QQ 状态栏纯字',
-    // QQ 绿经典歌词卡片样式。
-    MusicOverlayStyle.qqFloat => 'QQ 经典悬浮词',
   };
 
   /// 一句话说明，帮助用户在切换前知道会看到什么。
@@ -310,11 +486,11 @@ enum MusicOverlayStyle {
     // 说明迷你播放器的内容与拖动方式。
     MusicOverlayStyle.mini => '封面、歌名与播放控制卡片，按住顶部把手或卡片空白处拖动',
     // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
-    MusicOverlayStyle.lyrics => '歌词卡片（当前句+下一句）与播放控制，按住顶部把手拖动',
+    MusicOverlayStyle.lyrics => '透明背景歌词，点击文字展开控制台（切歌/固定/字号/颜色），解锁可拖',
     // 说明透明歌词无背景、按住文字直接移动。
-    MusicOverlayStyle.transparent => '纯白描边文字无卡片，按住歌词文字任意位置即可拖动，支持单行/双行',
-    // 说明状态栏歌词默认位置与自由拖动。
-    MusicOverlayStyle.statusBar => '单行半透明小胶囊，默认在状态栏正下方居中，按住胶囊可拖到屏幕任意位置',
+    MusicOverlayStyle.transparent => '纯白描边文字无卡片，按住歌词文字滑动即可拖动，支持单行/双行',
+    // 说明状态栏歌词固定位置与专属参数面板。
+    MusicOverlayStyle.statusBar => '参考 QQ 状态栏歌词：固定位置（滑块调位置不可手拖），小字纯字，带专属参数设置',
     // 极光胶囊固定单行外观与可拖区域。
     MusicOverlayStyle.pill => '紫蓝极光圆角胶囊：歌名+大字歌词+播放键，按住左侧手柄或歌词文字拖动',
     // 流光玻璃卡片外观与拖动方式。
@@ -324,18 +500,15 @@ enum MusicOverlayStyle {
     // 黑胶唱片风格特点。
     MusicOverlayStyle.vinyl => '左侧黑胶随播放旋转（内嵌封面），右侧歌词与切歌按钮，按住把手或卡片空白处拖动',
     // QQ 状态栏纯字说明。
-    MusicOverlayStyle.qqStatus => '参考 QQ 状态栏歌词：无底纯字 + QQ 绿小圆点，紧贴状态栏下方，按住文字拖动',
-    // QQ 经典悬浮词说明。
-    MusicOverlayStyle.qqFloat => '参考 QQ 悬浮歌词：墨黑半透明卡 + QQ 绿当前句高亮，支持单行/双行，按住卡片任意处拖动',
+
   };
 
-  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃、杂志大字与 QQ 经典悬浮词支持。
+  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃与杂志大字支持。
   bool get supportsLineToggle =>
       this == MusicOverlayStyle.lyrics ||
       this == MusicOverlayStyle.transparent ||
       this == MusicOverlayStyle.glass ||
-      this == MusicOverlayStyle.minimal ||
-      this == MusicOverlayStyle.qqFloat;
+      this == MusicOverlayStyle.minimal;
 
   /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。
   static MusicOverlayStyle fromId(String? id) => switch (id) {
@@ -353,10 +526,7 @@ enum MusicOverlayStyle {
     'minimal' => MusicOverlayStyle.minimal,
     // 明确传入 vinyl 时启用黑胶唱片。
     'vinyl' => MusicOverlayStyle.vinyl,
-    // 明确传入 qqStatus 时启用 QQ 状态栏纯字。
-    'qqStatus' => MusicOverlayStyle.qqStatus,
-    // 明确传入 qqFloat 时启用 QQ 经典悬浮词。
-    'qqFloat' => MusicOverlayStyle.qqFloat,
+
     // 缺失或未知值统一回到迷你播放器。
     _ => MusicOverlayStyle.mini,
   };

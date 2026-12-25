@@ -58,10 +58,6 @@ IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
   MusicOverlayStyle.minimal => Icons.format_size,
   // 黑胶唱片用唱片图标对应黑胶外观。
   MusicOverlayStyle.vinyl => Icons.album,
-  // QQ 状态栏纯字用纯文本图标表示无背景单行字。
-  MusicOverlayStyle.qqStatus => Icons.text_fields,
-  // QQ 经典悬浮词用字幕图标对应双行歌词卡。
-  MusicOverlayStyle.qqFloat => Icons.subtitles_outlined,
 };
 // #endregion
 
@@ -1426,7 +1422,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '共 10 种样式，显示后可随时切换；除「桌面歌词」需拖顶部把手外，其余样式按住卡片空白处或歌词文字直接滑动都能拖动（单击按钮不受影响）。',
+              '共 8 种样式，显示后可随时切换。桌面歌词为透明底文字、点击文字展开控制台；状态栏歌词固定位置不可手拖，由下方滑块调位置。其余样式按住把手或卡片空白处拖动。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -1492,6 +1488,16 @@ class _OverlayPanel extends StatelessWidget {
                 ],
               ),
             ],
+            // 状态栏歌词专属参数面板（对齐 QQ 音乐状态栏歌词设置项）。
+            if (selected == MusicOverlayStyle.statusBar) ...<Widget>[
+              const SizedBox(height: 12),
+              _StatusBarConfigEditor(controller: controller),
+            ],
+            // 桌面歌词专属参数（主界面设置与悬浮窗控制台双向同步）。
+            if (selected == MusicOverlayStyle.lyrics) ...<Widget>[
+              const SizedBox(height: 12),
+              _DesktopLyricConfigEditor(controller: controller),
+            ],
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerLeft,
@@ -1506,13 +1512,409 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取（本地导入的歌也可在菜单手动导入 .lrc/.txt/.qrc）。单行/双行作用于桌面歌词、透明歌词、流光玻璃、杂志大字和 QQ 经典悬浮词；状态栏歌词固定单行、默认在状态栏正下方且可自由拖动，不会被重置位置。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取。单行/双行作用于桌面歌词、透明歌词、流光玻璃和杂志大字。状态栏歌词固定位置、手指拖不动，用「左右/上下/宽度」滑块调位置；桌面歌词点一下歌词文字即可展开控制台。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 歌词颜色字符串转 Color（6 位 RRGGBB）。
+Color _lyricHexColor(String hex) {
+  final int? v = int.tryParse(hex, radix: 16);
+  return Color(v == null ? 0xFFFFFFFF : (0xFF000000 | v));
+}
+
+/// QQ 绿强调色（滑块、开关激活色与色板选中框）。
+const Color _overlayQqGreen = Color(0xFF31C27C);
+
+/// 状态栏歌词参数编辑器：完全对应 QQ 音乐「状态栏歌词设置」截图项，改动实时同步悬浮窗并落库。
+class _StatusBarConfigEditor extends StatelessWidget {
+  /// 构造状态栏参数编辑器；[controller] 提供当前配置与更新方法。
+  const _StatusBarConfigEditor({required this.controller});
+
+  /// 音乐控制器。
+  final MusicController controller;
+
+  /// 构建滑块行（左标签 + QQ 绿滑块 + 右侧数值），紧凑适配手机宽度。
+  Widget _sliderRow({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String trailing,
+    required ValueChanged<double> onChanged,
+    int? divisions,
+  }) {
+    return Row(
+      children: <Widget>[
+        SizedBox(width: 40, child: Text(label)),
+        Expanded(
+          child: SliderTheme(
+            data: const SliderThemeData(
+              activeTrackColor: _overlayQqGreen,
+              inactiveTrackColor: Color(0xFFE3F6EC),
+              thumbColor: Colors.white,
+              overlayColor: Color(0x2231C27C),
+              trackHeight: 4,
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            trailing,
+            textAlign: TextAlign.right,
+            style: const TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 构建颜色色板行；选中色块用绿色描边+勾选图标标识。
+  Widget _colorRow(String selectedHex, ValueChanged<String> onPick) {
+    return Row(
+      children: <Widget>[
+        const SizedBox(width: 40, child: Text('颜色')),
+        Expanded(
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final String hex in lyricColorHexes)
+                InkWell(
+                  onTap: () => onPick(hex),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: _lyricHexColor(hex),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: selectedHex.toUpperCase() == hex
+                            ? _overlayQqGreen
+                            : Colors.black26,
+                        width: selectedHex.toUpperCase() == hex ? 2.5 : 1,
+                      ),
+                    ),
+                    child: selectedHex.toUpperCase() == hex
+                        ? Icon(
+                            Icons.check,
+                            size: 16,
+                            color: hex.toUpperCase() == 'FFFFFF' || hex.toUpperCase() == '31C27C'
+                                ? const Color(0xFF14532D)
+                                : Colors.white,
+                          )
+                        : null,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 构建整块参数卡片。
+  @override
+  Widget build(BuildContext context) {
+    final StatusBarLyricConfig cfg = controller.statusBarConfig;
+    final bool isOn =
+        controller.overlayStyle == MusicOverlayStyle.statusBar &&
+        controller.overlayVisible;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  '状态栏歌词参数',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+              ),
+              TextButton(
+                onPressed: () => unawaited(controller.resetStatusBarConfig()),
+                child: const Text(
+                  '重置所有参数',
+                  style: TextStyle(color: _overlayQqGreen),
+                ),
+              ),
+            ],
+          ),
+          // 开启状态栏歌词：开启时切到状态栏样式并显示悬浮窗；关闭时收起悬浮窗（不影响播放）。
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('开启状态栏歌词'),
+            activeThumbColor: Colors.white,
+            activeTrackColor: _overlayQqGreen,
+            value: isOn,
+            onChanged: (bool on) async {
+              if (on) {
+                await controller.setOverlayStyle(MusicOverlayStyle.statusBar);
+                if (!controller.overlayVisible) await controller.showOverlay();
+              } else if (controller.overlayVisible) {
+                await controller.hideOverlay();
+              }
+            },
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('点击播放暂停'),
+            subtitle: const Text('开启后点击歌词文字可播放或暂停（位置固定不可拖）'),
+            activeThumbColor: Colors.white,
+            activeTrackColor: _overlayQqGreen,
+            value: cfg.tapToPause,
+            onChanged: (bool v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(tapToPause: v)),
+            ),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('暂停时显示歌词/歌名'),
+            activeThumbColor: Colors.white,
+            activeTrackColor: _overlayQqGreen,
+            value: cfg.showWhenPaused,
+            onChanged: (bool v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(showWhenPaused: v)),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              const SizedBox(width: 52, child: Text('显示内容')),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: const <ButtonSegment<String>>[
+                      ButtonSegment<String>(value: 'title', label: Text('歌名')),
+                      ButtonSegment<String>(value: 'lyric', label: Text('歌词')),
+                    ],
+                    selected: <String>{cfg.contentMode},
+                    onSelectionChanged: (Set<String> s) => unawaited(
+                      controller.updateStatusBarConfig(
+                        cfg.copyWith(contentMode: s.first),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              const SizedBox(width: 52, child: Text('对齐方式')),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: const <ButtonSegment<String>>[
+                      ButtonSegment<String>(value: 'left', label: Text('居左')),
+                      ButtonSegment<String>(value: 'center', label: Text('居中')),
+                      ButtonSegment<String>(value: 'right', label: Text('居右')),
+                    ],
+                    selected: <String>{cfg.align},
+                    onSelectionChanged: (Set<String> s) => unawaited(
+                      controller.updateStatusBarConfig(cfg.copyWith(align: s.first)),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _sliderRow(
+            label: '左右',
+            value: cfg.hOffset,
+            min: 0,
+            max: 1,
+            divisions: 100,
+            trailing: '${(cfg.hOffset * 100).round()}%',
+            onChanged: (double v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(hOffset: v)),
+            ),
+          ),
+          _sliderRow(
+            label: '上下',
+            value: cfg.vOffset,
+            min: 0,
+            max: 1,
+            divisions: 100,
+            trailing: '${(cfg.vOffset * 100).round()}%',
+            onChanged: (double v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(vOffset: v)),
+            ),
+          ),
+          _sliderRow(
+            label: '宽度',
+            value: cfg.widthRatio,
+            min: 0.25,
+            max: 1,
+            divisions: 75,
+            trailing: '${(cfg.widthRatio * 100).round()}%',
+            onChanged: (double v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(widthRatio: v)),
+            ),
+          ),
+          _sliderRow(
+            label: '透明度',
+            value: cfg.opacity,
+            min: 0,
+            max: 1,
+            divisions: 100,
+            trailing: '${(cfg.opacity * 100).round()}%',
+            onChanged: (double v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(opacity: v)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 40, bottom: 2),
+            child: Text(
+              '透明度为 0 时无底色纯文字，调大会加深色底衬；上下为 0 时紧贴状态栏下沿',
+              style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+            ),
+          ),
+          _sliderRow(
+            label: '字号',
+            value: cfg.fontSize,
+            min: 11,
+            max: 26,
+            divisions: 30,
+            trailing: cfg.fontSize.round().toString(),
+            onChanged: (double v) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(fontSize: v)),
+            ),
+          ),
+          const SizedBox(height: 4),
+          _colorRow(
+            cfg.colorHex,
+            (String hex) => unawaited(
+              controller.updateStatusBarConfig(cfg.copyWith(colorHex: hex)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 桌面歌词主界面参数卡：锁定位置、字号与颜色；也可在桌面歌词上点文字展开控制台调节。
+class _DesktopLyricConfigEditor extends StatelessWidget {
+  /// 构造桌面歌词参数卡。
+  const _DesktopLyricConfigEditor({required this.controller});
+
+  /// 音乐控制器。
+  final MusicController controller;
+
+  /// 构建字号滑块与颜色色板。
+  @override
+  Widget build(BuildContext context) {
+    final DesktopLyricConfig cfg = controller.desktopConfig;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            '桌面歌词参数（点悬浮窗上的歌词文字也可展开控制台）',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('固定位置（锁定后拖不动）'),
+            subtitle: const Text('未固定时按住歌词文字滑动即可拖动位置'),
+            activeThumbColor: Colors.white,
+            activeTrackColor: _overlayQqGreen,
+            value: cfg.locked,
+            onChanged: (bool v) => unawaited(
+              controller.updateDesktopConfig(cfg.copyWith(locked: v)),
+            ),
+          ),
+          Row(
+            children: <Widget>[
+              const SizedBox(width: 40, child: Text('字号')),
+              Expanded(
+                child: Slider(
+                  value: cfg.fontSize,
+                  min: 14,
+                  max: 40,
+                  divisions: 26,
+                  activeColor: _overlayQqGreen,
+                  label: '${cfg.fontSize.round()}',
+                  onChanged: (double v) => unawaited(
+                    controller.updateDesktopConfig(cfg.copyWith(fontSize: v)),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 32,
+                child: Text('${cfg.fontSize.round()}', textAlign: TextAlign.right),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              const Text('颜色', style: TextStyle(fontSize: 13)),
+              for (final String hex in lyricColorHexes)
+                InkWell(
+                  onTap: () => unawaited(
+                    controller.updateDesktopConfig(cfg.copyWith(colorHex: hex)),
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: _lyricHexColor(hex),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: cfg.colorHex.toUpperCase() == hex
+                            ? _overlayQqGreen
+                            : Colors.black26,
+                        width: cfg.colorHex.toUpperCase() == hex ? 2.5 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
