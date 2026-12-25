@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/timer/timer_page.dart
-// 职责：「时间」入口、日历与闹钟标签，以及倒计时、顺序阶段循环、秒表与悬浮操作。
+// 职责：「时间」入口、日历、天气与闹钟标签，以及倒计时、顺序阶段循环、秒表与悬浮操作。
 // 对外入口：TimerPage；真正计时由独立引擎持有，预设定义由主引擎独立读写。
 // 取舍：预设定义由主引擎独立仓库管理，开始仍只发送名称/时长快照；
 //       管理入口不依赖后台计时状态，修改/删除不影响已启动倒计时。
@@ -24,6 +24,7 @@ import 'countdown_focus_page.dart';
 import 'stopwatch_export_domain.dart';
 import 'stopwatch_export_service.dart';
 import 'time_calendar_page.dart';
+import 'weather_page.dart';
 import '../../platform/home_widget_sync.dart';
 import 'timer_client.dart';
 import 'timer_cycle_domain.dart';
@@ -53,9 +54,10 @@ const List<MenuVisibilityOption> _timerMenuVisibilityOptions =
     ];
 
 // #region 入口与生命周期
-/// 时间工具的四个标签，首页选日历，旧系统入口仍可进入原闹钟标签。
+/// 时间工具的五个标签，首页选日历，天气位于日历与闹钟之间，旧系统入口仍可进入原闹钟标签。
 enum TimeToolTab {
   calendar('日历', Icons.calendar_month_outlined),
+  weather('天气', Icons.wb_sunny_outlined),
   alarm('闹钟', Icons.alarm_outlined),
   countdown('倒计时', Icons.timer_outlined),
   stopwatch('秒表', Icons.swipe_up_alt_outlined);
@@ -70,7 +72,7 @@ enum TimeToolTab {
   final IconData icon;
 }
 
-/// 四标签工具页；日历只负责查看原计划，其他标签继续使用既有引擎。
+/// 五标签工具页；日历与天气只负责查看，其他标签继续使用既有引擎。
 class TimerPage extends StatefulWidget {
   /// 保留原 /timer 入口及默认闹钟页，首页可单独指定先看日历。
   const TimerPage({
@@ -93,7 +95,7 @@ class TimerPage extends StatefulWidget {
 }
 
 // 外层持有计时客户端、独立预设列表与标签状态，闹钟仍只订阅自己的控制器。
-/// 时间工具页的状态：四个标签（日历/闹钟/倒计时/秒表）共用一页。
+/// 时间工具页的状态：五个标签（日历/天气/闹钟/倒计时/秒表）共用一页。
 ///
 /// 关键的懒加载设计：首页只是「看看日历」时**不启动计时引擎**。
 /// 只有真正进入倒计时/秒表标签、或悬浮窗已在运行时才加载，
@@ -140,8 +142,9 @@ class _TimerPageState extends State<TimerPage>
     _client.addListener(_changed);
     _tabs.addListener(_tabChanged);
     unawaited(_loadMenuVisibility());
-    // 只有不是「只看日历」、或悬浮窗已在运行时才准备计时引擎。
-    if (widget.initialTab != TimeToolTab.calendar ||
+    // 首屏只看日历或天气、且悬浮窗未运行时，不启动计时引擎。
+    if ((widget.initialTab != TimeToolTab.calendar &&
+            widget.initialTab != TimeToolTab.weather) ||
         _client.state.overlayVisible) {
       _ensureTimerReady();
     }
@@ -530,9 +533,9 @@ class _TimerPageState extends State<TimerPage>
   @override
   Widget build(BuildContext context) {
     final TimerViewState state = _client.state;
-    // 窄屏与大字号可横向浏览标签，不把第四个入口挤出界面。
+    // 五个标签在窄屏与大字号下可横向浏览，避免文字挤压溢出。
     final bool scrollTabs =
-        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.sizeOf(context).width < 400 ||
         MediaQuery.textScalerOf(context).scale(14) > 18;
     return Scaffold(
       appBar: AppBar(
@@ -660,7 +663,7 @@ class _TimerPageState extends State<TimerPage>
           isScrollable: scrollTabs,
           tabAlignment: scrollTabs ? TabAlignment.start : TabAlignment.fill,
           tabs: <Widget>[
-            // 四个标签按枚举顺序：日历、闹钟、倒计时、秒表。
+            // 五个标签按枚举顺序：日历、天气、闹钟、倒计时、秒表。
             for (final TimeToolTab tab in TimeToolTab.values)
               Tab(icon: Icon(tab.icon), text: tab.label),
           ],
@@ -675,6 +678,8 @@ class _TimerPageState extends State<TimerPage>
               active: _activeTab == TimeToolTab.calendar,
               onOpenAlarms: () => _tabs.animateTo(TimeToolTab.alarm.index),
             ),
+            // 天气：独立预报页，位于日历与闹钟之间，不依赖计时引擎。
+            WeatherPage(active: _activeTab == TimeToolTab.weather),
             // 闹钟：自带控制器与列表，不依赖计时引擎。
             const AlarmPage(),
             // 倒计时：引擎未就绪时仍先显示预设管理入口，其余给加载/错误区。

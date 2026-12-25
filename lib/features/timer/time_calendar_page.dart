@@ -10,7 +10,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'alarm_controller.dart';
 import 'alarm_domain.dart';
@@ -18,9 +17,7 @@ import 'alarm_repository.dart';
 import '../lunar/lunar_domain.dart';
 import 'huangli_card.dart';
 import 'time_calendar_domain.dart';
-import 'timer_prefs.dart';
 import 'timer_holiday_domain.dart';
-import 'weather_service.dart';
 import '../checkin/checkin_calendar_section.dart';
 import '../checkin/checkin_month_marks.dart';
 import '../checkin/checkin_calendar_domain.dart';
@@ -65,142 +62,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   bool _queued = false;
   String? _error;
   int _memoryRevision = 0;
-  WeatherPlace? _weatherPlace;
-  List<WeatherDay> _weatherDays = const <WeatherDay>[];
-  // 单独缓存逐小时数据，让展开详情无需再次触发网络请求。
-  List<WeatherHour> _weatherHours = const <WeatherHour>[];
-  String? _weatherError;
-  bool _weatherLoading = false;
-  // 天气详情默认收起，避免占用日历首屏；用户展开后持续显示到主动收起。
-  bool _weatherExpanded = false;
-
-  /// 恢复已选城市并读取短期预报，天气失败不影响日历内容。
-  Future<void> _loadWeather() async {
-    try {
-      final String? raw = await TimerPrefsRepository.read('weather_place');
-      if (raw == null || raw.isEmpty) return;
-      final List<String> parts = raw.split('|');
-      final WeatherPlace place = WeatherPlace(
-        name: parts[0],
-        latitude: double.parse(parts[1]),
-        longitude: double.parse(parts[2]),
-        region: parts.length > 3 ? parts[3] : '',
-      );
-      final List<WeatherDay> days = await WeatherService.forecast(place);
-      final List<WeatherHour> hours = await WeatherService.hourly(place);
-      if (!mounted) return;
-      setState(() {
-        _weatherPlace = place;
-        _weatherDays = days;
-        _weatherHours = hours;
-        _weatherError = null;
-      });
-    } catch (_) {
-      // 偏好或网络失效时保留日历，天气卡显示独立重试状态。
-      if (mounted) setState(() => _weatherError = '天气暂不可用');
-    }
-  }
-
-  /// 手动搜索城市并在用户选定候选后保存坐标。
-  Future<void> _chooseWeatherPlace() async {
-    final TextEditingController query = TextEditingController();
-    List<WeatherPlace> found = const <WeatherPlace>[];
-    String? error;
-    final WeatherPlace? selected = await showDialog<WeatherPlace>(
-      context: context,
-      builder: (BuildContext dialogContext) => StatefulBuilder(
-        builder: (BuildContext context, StateSetter update) => AlertDialog(
-          title: const Text('选择天气城市'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                TextField(
-                  controller: query,
-                  decoration: const InputDecoration(labelText: '搜索城市'),
-                ),
-                if (error != null) Text(error!),
-                for (final WeatherPlace place in found)
-                  ListTile(
-                    title: Text(place.name),
-                    subtitle: Text(place.region),
-                    onTap: () => Navigator.pop(dialogContext, place),
-                  ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () async {
-                try {
-                  final List<WeatherPlace> result = await WeatherService.search(
-                    query.text,
-                  );
-                  update(() {
-                    found = result;
-                    error = result.isEmpty ? '没有匹配城市' : null;
-                  });
-                } catch (_) {
-                  update(() => error = '搜索失败，请重试');
-                }
-              },
-              child: const Text('搜索'),
-            ),
-          ],
-        ),
-      ),
-    );
-    query.dispose();
-    if (selected == null) return;
-    // 先保存明确选择的地点，再请求预报，确保下次打开仍沿用该城市。
-    final String value =
-        '${selected.name}|${selected.latitude}|${selected.longitude}|${selected.region}';
-    await TimerPrefsRepository.write('weather_place', value);
-    if (!mounted) return;
-    setState(() {
-      _weatherPlace = selected;
-      _weatherLoading = true;
-      _weatherError = null;
-    });
-    await _loadWeather();
-    if (mounted) setState(() => _weatherLoading = false);
-  }
-
-  /// 用户主动点击时读取设备坐标；权限拒绝或定位失败不会阻断手动选城。
-  Future<void> _useDeviceLocation() async {
-    try {
-      final Map<Object?, Object?>? result = await const MethodChannel(
-        'com.love.mingyp/weather_location',
-      ).invokeMapMethod<Object?, Object?>('current');
-      if (result == null) throw StateError('没有定位结果');
-      final WeatherPlace place = WeatherPlace(
-        name: result['name'] as String? ?? '当前位置',
-        latitude: (result['latitude'] as num).toDouble(),
-        longitude: (result['longitude'] as num).toDouble(),
-        region: result['region'] as String? ?? '',
-      );
-      await TimerPrefsRepository.write(
-        'weather_place',
-        '${place.name}|${place.latitude}|${place.longitude}|${place.region}',
-      );
-      if (!mounted) return;
-      setState(() {
-        _weatherPlace = place;
-        _weatherLoading = true;
-        _weatherError = null;
-      });
-      await _loadWeather();
-      if (mounted) setState(() => _weatherLoading = false);
-    } catch (_) {
-      // 定位失败只提示本次失败，用户仍可手动搜索城市。
-      // 页面仍在前台时解释失败原因；卸载后不再触碰界面状态。
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('定位失败或未授权，可手动选择城市')));
-      }
-    }
-  }
 
   /// 记忆表单返回时只作废月历聚合，不改变当前日或重新安排闹钟。
   void _memoryChanged() {
@@ -222,7 +83,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     WidgetsBinding.instance.addObserver(this);
     _alarms.addListener(_alarmChanged);
     unawaited(_readPlans());
-    unawaited(_loadWeather());
     // 午夜、过期或系统改时只改变显示；定时回调不碰数据库和系统提醒。
     _dateTicker = Timer.periodic(const Duration(seconds: 20), (_) {
       // 只有页面仍挂载、处于日历标签且在前台时才刷新显示。
@@ -361,7 +221,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               ),
             ),
             const SizedBox(height: 10),
-            _buildWeatherCard(),
             _buildDay(plans[_selected] ?? const <CalendarAlarmPlan>[]),
             const Divider(height: 24),
             // 时间只投影记忆原始数据，设定和纠错由记忆自己的页面处理。
@@ -369,83 +228,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               date: _selected,
               active: widget.active,
               onChanged: _memoryChanged,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 展示所选日的预报与城市入口，天气不可用时保留日历并允许重试。
-  Widget _buildWeatherCard() {
-    final WeatherDay? day = _weatherDays
-        .where(
-          (WeatherDay item) =>
-              item.date.year == _selected.year &&
-              item.date.month == _selected.month &&
-              item.date.day == _selected.day,
-        )
-        .firstOrNull;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '天气 · ${_weatherPlace?.name ?? '未选择城市'}',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                ),
-                IconButton(
-                  tooltip: '搜索城市',
-                  onPressed: _chooseWeatherPlace,
-                  icon: const Icon(Icons.search),
-                ),
-                IconButton(
-                  tooltip: '使用当前位置',
-                  onPressed: _useDeviceLocation,
-                  icon: const Icon(Icons.my_location),
-                ),
-              ],
-            ),
-            if (_weatherLoading) const LinearProgressIndicator(minHeight: 2),
-            if (day != null)
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                // 详情由用户按需展开，避免逐时信息挤占原有日历内容。
-                onTap: () => setState(() => _weatherExpanded = !_weatherExpanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          '${weatherDescription(day.code)} · ${day.minimum.round()}～${day.maximum.round()}°C',
-                        ),
-                      ),
-                      Icon(_weatherExpanded ? Icons.expand_less : Icons.expand_more),
-                    ],
-                  ),
-                ),
-              ),
-            // 展开时按所选日期列出完整小时指标，缺失数据不伪造为零值。
-            if (day != null && _weatherExpanded)
-              ..._weatherHours.where((WeatherHour hour) => hour.time.year == _selected.year && hour.time.month == _selected.month && hour.time.day == _selected.day).map((WeatherHour hour) => ListTile(
-                dense: true,
-                leading: Text('${hour.time.hour.toString().padLeft(2, '0')}:00'),
-                title: Text('${weatherDescription(hour.code)} · ${hour.temperature.round()}°C · 降水 ${hour.precipitationProbability}%'),
-                subtitle: Text('雨 ${hour.rain.toStringAsFixed(1)} mm · 雪 ${hour.snowfall.toStringAsFixed(1)} cm · 风 ${hour.windSpeed.toStringAsFixed(1)} km/h，${hour.windDirection}°'),
-              )),
-            if (_weatherPlace != null && day == null)
-              Text(_weatherError ?? '所选日期暂无预报（仅提供未来八天）'),
-            if (_weatherPlace == null) const Text('搜索城市或主动使用当前位置查看未来八天预报。'),
-            const Text(
-              '天气数据：Open-Meteo · 非商业免费服务',
-              style: TextStyle(fontSize: 12),
             ),
           ],
         ),
