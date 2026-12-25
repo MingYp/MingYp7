@@ -216,7 +216,6 @@ class HomePage extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: settings,
     builder: (BuildContext context, Widget? child) {
-      final ThemeData theme = Theme.of(context);
       final Map<String, ToolboxTool> tools = <String, ToolboxTool>{
         // 按工具稳定ID建立映射，首页排序不会依赖列表下标。
         for (final ToolboxTool tool in toolboxTools) tool.id: tool,
