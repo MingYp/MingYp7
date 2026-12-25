@@ -30,7 +30,7 @@ class QqSong {
     required this.previewSize,
   });
 
-  /// QQ 音乐歌曲 mid（缺失时回退 id_<songid>），用于取地址和歌词。
+  /// QQ 音乐歌曲 mid（缺失时回退 `id_` 拼接数字 songid），用于取地址和歌词。
   final String songmid;
 
   /// 歌曲标题。
