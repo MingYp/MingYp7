@@ -852,8 +852,11 @@ class _CitySearchDialog extends StatefulWidget {
 class _CitySearchDialogState extends State<_CitySearchDialog> {
   // 控制器作为 State 字段，保证 dispose 时 TextField 已经完成卸载清理。
   final TextEditingController _query = TextEditingController();
+  // 最近一次搜索命中的城市候选列表；未搜索或新查询开始时沿用旧列表。
   List<WeatherPlace> _found = const <WeatherPlace>[];
+  // 输入为空、无匹配或网络失败时的提示文案；正常搜索前清空。
   String? _error;
+  // 是否正在请求城市搜索接口；用于防重入和禁用搜索按钮。
   bool _searching = false;
 
   /// 在 State 自身销毁阶段释放控制器，替代此前在 showDialog 返回后立刻销毁的写法。
@@ -865,8 +868,10 @@ class _CitySearchDialogState extends State<_CitySearchDialog> {
 
   /// 调用城市搜索接口更新候选列表；搜索中防重入，离页后丢弃迟到响应。
   Future<void> _search() async {
+    // 正在搜索或弹窗已卸载时直接忽略重复触发，避免并发覆盖候选结果。
     if (_searching || !mounted) return;
     final String keyword = _query.text.trim();
+    // 空关键词不发请求，只在弹窗内提示补全输入。
     if (keyword.isEmpty) {
       setState(() => _error = '请输入城市名称');
       return;
@@ -877,18 +882,23 @@ class _CitySearchDialogState extends State<_CitySearchDialog> {
     });
     try {
       final List<WeatherPlace> result = await WeatherService.search(keyword);
+      // 等待网络期间用户可能已点取消关闭弹窗，离页则不再 setState。
       if (!mounted) return;
       setState(() {
         _found = result;
+        // 请求成功但无结果时也给出明确提示，而不是留下空白列表。
         _error = result.isEmpty ? '没有匹配城市，换个关键词试试' : null;
       });
     } catch (_) {
+      // 网络或接口异常只在弹窗仍存在时更新错误提示。
       if (mounted) setState(() => _error = '搜索失败，请检查网络后重试');
     } finally {
+      // 弹窗仍存在才恢复按钮与进度条状态。
       if (mounted) setState(() => _searching = false);
     }
   }
 
+  /// 构建搜索输入、错误提示、加载进度与候选城市列表，以及取消/搜索按钮。
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
@@ -904,10 +914,12 @@ class _CitySearchDialogState extends State<_CitySearchDialog> {
                 controller: _query,
                 textInputAction: TextInputAction.search,
                 decoration: const InputDecoration(labelText: '城市名（如 北京、上海）'),
+                // 键盘提交即触发搜索；搜索中防重入，与「搜索」按钮行为一致。
                 onSubmitted: (_) {
                   if (!_searching) unawaited(_search());
                 },
               ),
+              // 有错误文案时在输入框下方红字提示，不打断当前输入。
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -918,16 +930,19 @@ class _CitySearchDialogState extends State<_CitySearchDialog> {
                     ),
                   ),
                 ),
+              // 请求进行中展示细进度条提示正在联网搜索。
               if (_searching)
                 const Padding(
                   padding: EdgeInsets.only(top: 12),
                   child: LinearProgressIndicator(minHeight: 2),
                 ),
+              // 逐条渲染候选城市，点击即把该城市 pop 回天气页应用。
               for (final WeatherPlace place in _found)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.location_city_outlined),
                   title: Text(place.name),
+                  // 无省州等上级地区信息时不显示副标题。
                   subtitle: place.region.isEmpty ? null : Text(place.region),
                   onTap: () => Navigator.pop(context, place),
                 ),
@@ -937,10 +952,12 @@ class _CitySearchDialogState extends State<_CitySearchDialog> {
       ),
       actions: <Widget>[
         TextButton(
+          // 用户取消时返回 null，_chooseWeatherPlace 收到 null 不做任何写入。
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
         FilledButton(
+          // 搜索中禁用按钮，未搜索时可点击发起查询。
           onPressed: _searching ? null : () => unawaited(_search()),
           child: const Text('搜索'),
         ),

@@ -245,26 +245,35 @@ class BrowserToolSettings {
 /// 2）把 requestAnimationFrame 限到约 30fps 并在页面不可见时跳过回调，降低软渲染 WebGL 页的 CPU/显存峰值。
 const String kBrowserWebglGuardScript = r'''
 (function () {
+  // 同一窗口幂等保护：避免单页应用或重复注入时套娃包装导致尺寸被反复缩放。
   if (window.__mingypWebglGuard) return;
   window.__mingypWebglGuard = true;
+  // 画布内部分辨率最大边像素上限；超出时宽高按比例一起缩小，不拉伸画面。
   var MAX_SIDE = 960;
   try {
+    // 取出原生 width/height 属性描述符，通过原生 setter/getter 读写，保证网页读回的是真实尺寸。
     var wDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
     var hDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height');
+    // 记录网页原本想要的逻辑宽高，配合双向 setter 联动时保持原始比例。
     var sizes = new WeakMap();
+    // 防止 applyDims 内部同时写宽高触发彼此 setter 造成递归调用。
     var applying = false;
     function applyDims(cv, w, h) {
+      // 正在内部写入时忽略外部嵌套触发，直接结束避免死循环。
       if (applying) return;
       applying = true;
       try {
+        // 长边超过 MAX_SIDE 才按比例缩放，原本较小的画布不放大。
         var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
         wDesc.set.call(cv, Math.max(1, Math.round(w * scale)));
         hDesc.set.call(cv, Math.max(1, Math.round(h * scale)));
         sizes.set(cv, { w: w, h: h });
       } finally {
+        // 异常时也要释放重入标记，避免后续画布尺寸永久失效。
         applying = false;
       }
     }
+    // 重写画布 width setter：网页单独改宽时，取已知高度按比例同步调整内部像素。
     Object.defineProperty(HTMLCanvasElement.prototype, 'width', {
       configurable: true,
       get: wDesc.get,
@@ -273,6 +282,7 @@ const String kBrowserWebglGuardScript = r'''
         applyDims(this, Number(v) || 1, Number(h) || 1);
       }
     });
+    // 重写画布 height setter：网页单独改高时，取已知宽度按比例同步调整内部像素。
     Object.defineProperty(HTMLCanvasElement.prototype, 'height', {
       configurable: true,
       get: hDesc.get,
@@ -283,16 +293,20 @@ const String kBrowserWebglGuardScript = r'''
     });
   } catch (e) {}
   try {
+    // 缓存原生 requestAnimationFrame，用于内部排队且不改变网页传入的时间戳参数语义。
     var origRaf = window.requestAnimationFrame.bind(window);
     var lastFire = 0;
     window.requestAnimationFrame = function (cb) {
       function tick(ts) {
+        // 页面处于隐藏态时不执行业务回调，只排队等下一帧（不触发后台重绘计算）。
         if (document.hidden) {
           origRaf(tick);
+        // 距上次执行满约 33ms（≈30fps）才真正调用网页回调。
         } else if (ts - lastFire >= 33) {
           lastFire = ts;
           cb(ts);
         } else {
+          // 距离上次执行不到 33ms 则继续排下一帧，不调用网页回调以省 GPU 帧预算。
           origRaf(tick);
         }
       }
