@@ -61,67 +61,69 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
     final CustomSearchEngine? created = await showDialog<CustomSearchEngine>(
       context: context,
       builder: (BuildContext dialogContext) => StatefulBuilder(
-        builder: (BuildContext context, StateSetter setDialogState) => AlertDialog(
-          title: const Text('添加自定义搜索引擎'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              TextField(
-                controller: _engineName,
-                maxLength: 20,
-                decoration: const InputDecoration(
-                  labelText: '名称',
-                  hintText: '例如：知乎',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _engineTemplate,
-                maxLines: 3,
-                minLines: 2,
-                decoration: const InputDecoration(
-                  labelText: '搜索地址模板（用 %s 表示关键词）',
-                  hintText: 'https://example.com/search?q=%s',
-                  alignLabelWithHint: true,
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              // 有校验错误时才显示提示，正常输入不占额外高度。
-              if (_engineError != null) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(
-                  _engineError!,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.error,
+        builder: (BuildContext context, StateSetter setDialogState) =>
+            AlertDialog(
+              title: const Text('添加自定义搜索引擎'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  TextField(
+                    controller: _engineName,
+                    maxLength: 20,
+                    decoration: const InputDecoration(
+                      labelText: '名称',
+                      hintText: '例如：知乎',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _engineTemplate,
+                    maxLines: 3,
+                    minLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: '搜索地址模板（用 %s 表示关键词）',
+                      hintText: 'https://example.com/search?q=%s',
+                      alignLabelWithHint: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  // 有校验错误时才显示提示，正常输入不占额外高度。
+                  if (_engineError != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      _engineError!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    try {
+                      // 校验通过才关闭表单并把新引擎交回弹窗
+                      final CustomSearchEngine engine = parseCustomSearchEngine(
+                        _engineName.text,
+                        _engineTemplate.text,
+                      );
+                      Navigator.of(dialogContext).pop(engine);
+                    } on FormatException catch (error) {
+                      // 模板或名称不合法：只在表单里显示原因，不关闭弹窗。
+                      setDialogState(() => _engineError = error.message);
+                    }
+                  },
+                  child: const Text('添加'),
                 ),
               ],
-            ],
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
             ),
-            FilledButton(
-              onPressed: () {
-                try { // 校验通过才关闭表单并把新引擎交回弹窗
-                  final CustomSearchEngine engine = parseCustomSearchEngine(
-                    _engineName.text,
-                    _engineTemplate.text,
-                  );
-                  Navigator.of(dialogContext).pop(engine);
-                } on FormatException catch (error) {
-                  // 模板或名称不合法：只在表单里显示原因，不关闭弹窗。
-                  setDialogState(() => _engineError = error.message);
-                }
-              },
-              child: const Text('添加'),
-            ),
-          ],
-        ),
       ),
     );
     // 用户取消添加表单时保持原有引擎列表与选中项。
@@ -189,7 +191,8 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
     subtitle: subtitle == null ? null : Text(subtitle),
     onChanged: (String? selected) {
       // 单选组清空回调传入 null 时保持当前选择。
-      if (selected != null) setState(() => _draft = _draft.copyWith(searchEngineKey: selected));
+      if (selected != null)
+        setState(() => _draft = _draft.copyWith(searchEngineKey: selected));
     },
     secondary: onDelete == null
         ? null
@@ -216,7 +219,12 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
               padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
               child: Row(
                 children: <Widget>[
-                  Expanded(child: Text('网页工具与搜索引擎', style: theme.textTheme.titleMedium)),
+                  Expanded(
+                    child: Text(
+                      '网页工具与搜索引擎',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
                   IconButton(
                     tooltip: '关闭',
                     onPressed: () => Navigator.of(context).pop(),
@@ -238,7 +246,9 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
                     value: _draft.desktopSite,
                     onChanged: (bool value) {
                       // 桌面版开关只改草稿，保存后由浏览器页更新 UA 并重载。
-                      setState(() => _draft = _draft.copyWith(desktopSite: value));
+                      setState(
+                        () => _draft = _draft.copyWith(desktopSite: value),
+                      );
                     },
                   ),
                   SwitchListTile(
@@ -253,12 +263,28 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
+                    title: const Text('画布与动画限耗（防卡死）'),
+                    subtitle: const Text(
+                      '对所有网站生效：画布内部分辨率按比例压到最大边 960px、动画限到约 30fps，缓解 3D/WebGL 重型网页卡顿；保存后刷新当前页生效',
+                    ),
+                    value: _draft.webglGuard,
+                    onChanged: (bool value) {
+                      // 通用限耗开关只改草稿，保存并刷新当前页后对新旧页面生效。
+                      setState(
+                        () => _draft = _draft.copyWith(webglGuard: value),
+                      );
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
                     title: const Text('网页强制暗色'),
                     subtitle: const Text('用反色滤镜让浅色网页变暗，图片与视频会再反回原色'),
                     value: _draft.forceDark,
                     onChanged: (bool value) {
                       // 强制暗色只是显示层样式，不改网页源代码或资源。
-                      setState(() => _draft = _draft.copyWith(forceDark: value));
+                      setState(
+                        () => _draft = _draft.copyWith(forceDark: value),
+                      );
                     },
                   ),
                   const SizedBox(height: 4),
@@ -279,7 +305,11 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
                     ],
                     onChanged: (int? value) {
                       // 下拉框清空回调传入 null 时保持原字号。
-                      if (value != null) setState(() => _draft = _draft.copyWith(fontSizePercent: value));
+                      if (value != null)
+                        setState(
+                          () =>
+                              _draft = _draft.copyWith(fontSizePercent: value),
+                        );
                     },
                   ),
                   const SizedBox(height: 10),
@@ -300,13 +330,20 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
                     ],
                     onChanged: (double? value) {
                       // 下拉框清空回调传入 null 时保持原倍速。
-                      if (value != null) setState(() => _draft = _draft.copyWith(videoSpeed: value));
+                      if (value != null)
+                        setState(
+                          () => _draft = _draft.copyWith(videoSpeed: value),
+                        );
                     },
                   ),
                   _sectionTitle(context, '地址栏搜索引擎'),
                   // 四个内置引擎始终可用，选择后才在下次搜索时生效。
-                  for (final BrowserSearchEngine engine in BrowserSearchEngine.values)
-                    _engineTile(value: engine.name, label: searchEngineLabel(engine)),
+                  for (final BrowserSearchEngine engine
+                      in BrowserSearchEngine.values)
+                    _engineTile(
+                      value: engine.name,
+                      label: searchEngineLabel(engine),
+                    ),
                   // 自定义引擎逐条列出，可删除；空列表时不给多余标题。
                   if (_draft.customEngines.isNotEmpty)
                     Padding(
@@ -349,10 +386,7 @@ class _BrowserToolsSheetState extends State<_BrowserToolsSheet> {
                     child: const Text('取消'),
                   ),
                   const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: _save,
-                    child: const Text('保存并应用'),
-                  ),
+                  FilledButton(onPressed: _save, child: const Text('保存并应用')),
                 ],
               ),
             ),

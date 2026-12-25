@@ -552,6 +552,9 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
         _engine = parseSearchEngine(engineKey);
         _ready = true;
       });
+      // 首次设置 _tools 后重装一次文档开始脚本，确保首屏导航前就包含通用画布限耗脚本。
+      await _installUserScript();
+      if (!mounted || initialization != _initializationId) return;
       final String? initial = widget.initialUrl;
       // 调用方明确传入网址时优先处理，不用默认首页覆盖签到目标。
       if (initial != null && initial.trim().isNotEmpty) {
@@ -611,10 +614,13 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
     if (bridge == null) return false;
     try {
       final Map<String, String> scripts = await BrowserScriptStore.readAll();
-      final String combined = buildBrowserDocumentStartScript(
-        shadowOpenPatchScript,
-        scripts,
-      );
+      // 通用画布限耗脚本走同一 document_start 通道（所有 iframe 生效，原生负责替换旧句柄），
+      // 不含任何站点域名判断；与用户按站点脚本互不覆盖。
+      final String guardPrefix = _tools.webglGuard
+          ? '$kBrowserWebglGuardScript\n'
+          : '';
+      final String combined =
+          '$guardPrefix${buildBrowserDocumentStartScript(shadowOpenPatchScript, scripts)}';
       if (_installedDocumentScript == combined) return false;
       await bridge.setDocumentScript(combined);
       _installedDocumentScript = combined;
@@ -2411,7 +2417,7 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
                 fit: StackFit.expand,
                 children: <Widget>[
                   // 网页本体永远在最底层，其余都是叠加层。
-                  WebViewWidget(controller: _controller),
+                  _buildWebViewWidget(),
                   // 空白起始页的引导页：只在还没有网页、非全屏且没有硬错误时出现。
                   if (_currentUrl == _startUrl &&
                       !_fullscreen &&
@@ -2656,6 +2662,24 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
   }
 
   // #region 浏览器增强工具（桌面版/无图/字号/暗色/倍速/源码/划词）
+  /// 构建网页平台视图：开启 Hybrid Composition，让 WebView 原生画面直接参与 Android 硬件合成，
+  /// 不经过 SurfaceTexture 纹理拷贝与 Flutter 光栅层二次重绘（对所有网站一致的通用渲染配置）。
+  Widget _buildWebViewWidget() {
+    final Object platform = _controller.platform;
+    if (platform is AndroidWebViewController) {
+      return WebViewWidget.fromPlatform(
+        platform: AndroidWebViewWidget(
+          AndroidWebViewWidgetCreationParams(
+            controller: platform,
+            displayWithHybridComposition: true,
+          ),
+        ),
+      );
+    }
+    // 非 Android 平台没有该参数，退回默认构造。
+    return WebViewWidget(controller: _controller);
+  }
+
   /// 打开网页工具设置并保存；桌面版切换会重载当前页，其余样式立即重新注入。
   Future<void> _openTools() async {
     // 尚未初始化完成时没有可写的控制器，先不打开设置。
@@ -2667,6 +2691,7 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
     // 用户取消或页面已关闭时保持原设置。
     if (next == null || !mounted) return;
     final bool desktopChanged = next.desktopSite != _tools.desktopSite;
+    final bool webglGuardChanged = next.webglGuard != _tools.webglGuard;
     try {
       // 持久化失败时保留原设置并提示用户重试
       await BrowserRepository.setToolSettings(next);
@@ -2686,6 +2711,11 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
       _tools = next;
       _engine = parseSearchEngine(next.searchEngineKey);
     });
+    // 通用限耗开关变化时先替换 document_start 脚本，随后刷新当前页让主文档与 iframe 都按新配置启动。
+    if (webglGuardChanged) {
+      await _installUserScript();
+      if (!mounted) return;
+    }
     try {
       // UA 设置失败只影响桌面版，不阻断其他设置的生效
       await _controller.setUserAgent(
@@ -2695,8 +2725,8 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
       // UA 设置失败只影响桌面版，提示用户而不回滚已保存的其他设置。
       if (mounted) _showMessage('桌面版标识设置失败：${_errorText(error)}');
     }
-    // UA 变更只有重新加载才会作用到已打开的页面。
-    if (desktopChanged && _hasPage) {
+    // UA 或画布限耗开关变更只有重新加载才会作用到已打开的页面。
+    if ((desktopChanged || webglGuardChanged) && _hasPage) {
       // 正在加载中时由原刷新/停止逻辑负责，避免叠加两次导航。
       if (!_loading) await _reloadOrStop();
       // 仅样式类设置变化时直接重新注入脚本，无需重新加载页面。

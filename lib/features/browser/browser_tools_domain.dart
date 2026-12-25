@@ -35,7 +35,8 @@ class CustomSearchEngine {
     final Object? template = raw['template'];
     // 两个字段都必须是字符串，其他类型视为损坏记录。
     if (name is! String || template is! String) return null;
-    try { // 名称或模板不合法时丢弃这一条，不影响其他设置项
+    try {
+      // 名称或模板不合法时丢弃这一条，不影响其他设置项
       return parseCustomSearchEngine(name, template);
     } on FormatException {
       // 损坏的自定义引擎不阻止其他设置读取，直接丢弃这一条。
@@ -54,7 +55,9 @@ CustomSearchEngine parseCustomSearchEngine(String name, String template) {
   }
   // 模板必须带至少一个 %s 占位符，否则无法把关键词放进查询地址。
   if (!cleanTemplate.contains('%s')) {
-    throw const FormatException('搜索地址模板必须包含 %s 占位符，例如 https://example.com/search?q=%s');
+    throw const FormatException(
+      '搜索地址模板必须包含 %s 占位符，例如 https://example.com/search?q=%s',
+    );
   }
   // 用示例关键词试拼一次，确保模板能组成合法的 HTTP(S) 地址。
   final Uri? probe = Uri.tryParse(cleanTemplate.replaceAll('%s', 'test'));
@@ -91,7 +94,14 @@ Uri? buildCustomSearchUri(CustomSearchEngine engine, String query) {
 const List<int> kBrowserFontSizes = <int>[80, 90, 100, 110, 125, 150, 175, 200];
 
 /// 内置可选视频倍速；页面下拉直接使用。
-const List<double> kBrowserVideoSpeeds = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const List<double> kBrowserVideoSpeeds = <double>[
+  0.5,
+  0.75,
+  1.0,
+  1.25,
+  1.5,
+  2.0,
+];
 
 /// 浏览器增强设置：桌面版、无图、字号、强制暗色、视频倍速、搜索引擎选择与自定义引擎。
 class BrowserToolSettings {
@@ -99,6 +109,7 @@ class BrowserToolSettings {
   const BrowserToolSettings({
     this.desktopSite = false,
     this.noImages = false,
+    this.webglGuard = false,
     this.fontSizePercent = 100,
     this.forceDark = false,
     this.videoSpeed = 1.0,
@@ -111,6 +122,9 @@ class BrowserToolSettings {
 
   /// 是否无图模式（隐藏图片、视频与画布）。
   final bool noImages;
+
+  /// 通用画布与动画限耗：压缩 WebGL 画布内部分辨率并限制 rAF 帧率，对所有网站一视同仁。
+  final bool webglGuard;
 
   /// 页面缩放百分比，100 表示原样。
   final int fontSizePercent;
@@ -144,6 +158,7 @@ class BrowserToolSettings {
   Map<String, Object?> toJson() => <String, Object?>{
     'desktopSite': desktopSite,
     'noImages': noImages,
+    'webglGuard': webglGuard,
     'fontSizePercent': fontSizePercent,
     'forceDark': forceDark,
     'videoSpeed': videoSpeed,
@@ -160,6 +175,7 @@ class BrowserToolSettings {
     if (raw is! Map) return const BrowserToolSettings();
     final Object? desktop = raw['desktopSite'];
     final Object? noImages = raw['noImages'];
+    final Object? webglGuard = raw['webglGuard'];
     final Object? fontSize = raw['fontSizePercent'];
     final Object? dark = raw['forceDark'];
     final Object? speed = raw['videoSpeed'];
@@ -173,7 +189,9 @@ class BrowserToolSettings {
         final CustomSearchEngine? engine = CustomSearchEngine.fromJson(item);
         // 非法条目被丢弃，不影响其他有效引擎。
         if (engine != null) {
-          engines.removeWhere((CustomSearchEngine old) => old.name == engine.name);
+          engines.removeWhere(
+            (CustomSearchEngine old) => old.name == engine.name,
+          );
           engines.add(engine);
         }
       }
@@ -181,7 +199,8 @@ class BrowserToolSettings {
     final int size = fontSize is int && kBrowserFontSizes.contains(fontSize)
         ? fontSize
         : 100;
-    final double rate = speed is num && speed.isFinite && speed >= 0.25 && speed <= 3
+    final double rate =
+        speed is num && speed.isFinite && speed >= 0.25 && speed <= 3
         ? speed.toDouble()
         : 1.0;
     final String key = engineKey is String && engineKey.trim().isNotEmpty
@@ -190,6 +209,7 @@ class BrowserToolSettings {
     return BrowserToolSettings(
       desktopSite: desktop == true,
       noImages: noImages == true,
+      webglGuard: webglGuard == true,
       fontSizePercent: size,
       forceDark: dark == true,
       videoSpeed: rate,
@@ -202,6 +222,7 @@ class BrowserToolSettings {
   BrowserToolSettings copyWith({
     bool? desktopSite,
     bool? noImages,
+    bool? webglGuard,
     int? fontSizePercent,
     bool? forceDark,
     double? videoSpeed,
@@ -210,6 +231,7 @@ class BrowserToolSettings {
   }) => BrowserToolSettings(
     desktopSite: desktopSite ?? this.desktopSite,
     noImages: noImages ?? this.noImages,
+    webglGuard: webglGuard ?? this.webglGuard,
     fontSizePercent: fontSizePercent ?? this.fontSizePercent,
     forceDark: forceDark ?? this.forceDark,
     videoSpeed: videoSpeed ?? this.videoSpeed,
@@ -217,6 +239,68 @@ class BrowserToolSettings {
     customEngines: customEngines ?? this.customEngines,
   );
 }
+
+/// 通用「画布与动画限耗」文档开始脚本：不含任何域名或站点判断，对所有网站与 iframe 一致生效。
+/// 作用：1）把画布内部分辨率按比例压到最大边 960px（getter 返回实际存储值，网页读到的宽高比例一致）；
+/// 2）把 requestAnimationFrame 限到约 30fps 并在页面不可见时跳过回调，降低软渲染 WebGL 页的 CPU/显存峰值。
+const String kBrowserWebglGuardScript = r'''
+(function () {
+  if (window.__mingypWebglGuard) return;
+  window.__mingypWebglGuard = true;
+  var MAX_SIDE = 960;
+  try {
+    var wDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
+    var hDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height');
+    var sizes = new WeakMap();
+    var applying = false;
+    function applyDims(cv, w, h) {
+      if (applying) return;
+      applying = true;
+      try {
+        var scale = Math.min(1, MAX_SIDE / Math.max(w, h));
+        wDesc.set.call(cv, Math.max(1, Math.round(w * scale)));
+        hDesc.set.call(cv, Math.max(1, Math.round(h * scale)));
+        sizes.set(cv, { w: w, h: h });
+      } finally {
+        applying = false;
+      }
+    }
+    Object.defineProperty(HTMLCanvasElement.prototype, 'width', {
+      configurable: true,
+      get: wDesc.get,
+      set: function (v) {
+        var h = sizes.has(this) ? sizes.get(this).h : hDesc.get.call(this);
+        applyDims(this, Number(v) || 1, Number(h) || 1);
+      }
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'height', {
+      configurable: true,
+      get: hDesc.get,
+      set: function (v) {
+        var w = sizes.has(this) ? sizes.get(this).w : wDesc.get.call(this);
+        applyDims(this, Number(w) || 1, Number(v) || 1);
+      }
+    });
+  } catch (e) {}
+  try {
+    var origRaf = window.requestAnimationFrame.bind(window);
+    var lastFire = 0;
+    window.requestAnimationFrame = function (cb) {
+      function tick(ts) {
+        if (document.hidden) {
+          origRaf(tick);
+        } else if (ts - lastFire >= 33) {
+          lastFire = ts;
+          cb(ts);
+        } else {
+          origRaf(tick);
+        }
+      }
+      return origRaf(tick);
+    };
+  } catch (e) {}
+})();
+''';
 // #endregion
 
 // #region 页面注入脚本
@@ -246,15 +330,31 @@ String buildBrowserToolsScript(BrowserToolSettings settings) {
     ..writeln('var forceDark=${settings.forceDark ? 'true' : 'false'};')
     ..writeln('var zoomPercent=$percent;')
     ..writeln('var speed=$speed;')
-    ..writeln('function setStyle(id, css){var el=document.getElementById(id);if(!el){el=document.createElement("style");el.id=id;(document.head||document.documentElement).appendChild(el);}el.textContent=css;}')
-    ..writeln('function removeStyle(id){var el=document.getElementById(id);if(el&&el.parentNode)el.parentNode.removeChild(el);}')
-    ..writeln('if(noImages){setStyle("mingyp-no-image",$noImageCss);}else{removeStyle("mingyp-no-image");}')
-    ..writeln('if(forceDark){setStyle("mingyp-force-dark",$darkCss);}else{removeStyle("mingyp-force-dark");}')
-    ..writeln('document.documentElement.style.zoom=(zoomPercent===100)?"":(zoomPercent+"%");')
+    ..writeln(
+      'function setStyle(id, css){var el=document.getElementById(id);if(!el){el=document.createElement("style");el.id=id;(document.head||document.documentElement).appendChild(el);}el.textContent=css;}',
+    )
+    ..writeln(
+      'function removeStyle(id){var el=document.getElementById(id);if(el&&el.parentNode)el.parentNode.removeChild(el);}',
+    )
+    ..writeln(
+      'if(noImages){setStyle("mingyp-no-image",$noImageCss);}else{removeStyle("mingyp-no-image");}',
+    )
+    ..writeln(
+      'if(forceDark){setStyle("mingyp-force-dark",$darkCss);}else{removeStyle("mingyp-force-dark");}',
+    )
+    ..writeln(
+      'document.documentElement.style.zoom=(zoomPercent===100)?"":(zoomPercent+"%");',
+    )
     ..writeln('window.__mingypSpeedValue=speed;')
-    ..writeln('document.querySelectorAll("video").forEach(function(v){try{v.playbackRate=speed;}catch(e){}});')
-    ..writeln('if(!window.__mingypSpeedBound){window.__mingypSpeedBound=true;document.addEventListener("play",function(ev){var t=ev.target;if(t&&t.tagName==="VIDEO"){try{t.playbackRate=window.__mingypSpeedValue||1;}catch(e){}}},true);}')
-    ..writeln('if(!window.__mingypSelectBound){window.__mingypSelectBound=true;var selTimer=null;document.addEventListener("selectionchange",function(){clearTimeout(selTimer);selTimer=setTimeout(function(){var text="";try{text=String(window.getSelection?window.getSelection():"")||"";}catch(e){}text=text.trim();if(!text||text.length>5000)return;if(window.__mingypLastSelection===text)return;window.__mingypLastSelection=text;if(window.MingYpSelection){window.MingYpSelection.postMessage(text);}},700);});}')
+    ..writeln(
+      'document.querySelectorAll("video").forEach(function(v){try{v.playbackRate=speed;}catch(e){}});',
+    )
+    ..writeln(
+      'if(!window.__mingypSpeedBound){window.__mingypSpeedBound=true;document.addEventListener("play",function(ev){var t=ev.target;if(t&&t.tagName==="VIDEO"){try{t.playbackRate=window.__mingypSpeedValue||1;}catch(e){}}},true);}',
+    )
+    ..writeln(
+      'if(!window.__mingypSelectBound){window.__mingypSelectBound=true;var selTimer=null;document.addEventListener("selectionchange",function(){clearTimeout(selTimer);selTimer=setTimeout(function(){var text="";try{text=String(window.getSelection?window.getSelection():"")||"";}catch(e){}text=text.trim();if(!text||text.length>5000)return;if(window.__mingypLastSelection===text)return;window.__mingypLastSelection=text;if(window.MingYpSelection){window.MingYpSelection.postMessage(text);}},700);});}',
+    )
     ..writeln('}catch(e){}')
     ..writeln('})();');
   return js.toString();
