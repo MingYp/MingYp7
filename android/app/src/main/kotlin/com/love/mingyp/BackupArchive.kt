@@ -35,10 +35,10 @@ internal object BackupArchive {
     // 白名单版本与在用的 Dart 数据库迁移版本同步；表格工具已移除，不再纳入整包备份。
     val versions = linkedMapOf("notes.db" to 7, "ebook.db" to 8, "timer.db" to 12,
         "checkin.db" to 14, "browser.db" to 6, "ledger.db" to 12, "calc.db" to 7,
-        "music.db" to 1, "toolbox.db" to 1)
+        "music.db" to 1, "toolbox.db" to 1, "leisure.db" to 2)
     val keys = versions.keys.map { "databases/$it" } + listOf(
         "app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music",
-        "files/launcher", "files/music_covers",
+        "app_flutter/leisure", "files/launcher", "files/music_covers",
         "shared_prefs/launcher_icon.xml", "shared_prefs/alarm_platform_v1.xml")
     private const val MAX_FILES = 200000
     private const val MAX_TOTAL = 34359738368L
@@ -54,7 +54,7 @@ internal object BackupArchive {
     }
 
     /** 每个文件名必须属于已知根，未知目录一律拒绝，不接受WebView目录或系统偏好。 */
-    fun allowed(name: String): Boolean = keys.any { key -> name == key || (key in listOf("app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music", "files/launcher", "files/music_covers") && name.startsWith("$key/")) }
+    fun allowed(name: String): Boolean = keys.any { key -> name == key || (key in listOf("app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music", "app_flutter/leisure", "files/launcher", "files/music_covers") && name.startsWith("$key/")) }
 
     /** 冷态数据库先检查点再核对完整性；WAL繁忙表明仍有连接，整份中止。 */
     fun checkDatabase(file: File, name: String, checkpoint: Boolean): Int {
@@ -262,7 +262,7 @@ internal object BackupArchive {
         // 空目录也需恢复，创建动作仅发生在本次独占暂存内。
         for (key in present) {
             // 只有目录型业务根可补空目录，数据库或偏好根不能变成目录。
-            if (key in listOf("app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music", "files/launcher", "files/music_covers")) resolve(stage, key).mkdirs()
+            if (key in listOf("app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music", "app_flutter/leisure", "files/launcher", "files/music_covers")) resolve(stage, key).mkdirs()
         }
         val dbVersions = manifest.getJSONObject("databaseVersions")
         // 逐库核对实际schema版本，高版本包在用户最终确认前就拒绝。

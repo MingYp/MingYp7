@@ -580,5 +580,10 @@ const Map<String, _ToolTintSpec> _toolTints = <String, _ToolTintSpec>{
     AppToolTint(Color(0xFFF8E4F1), Color(0xFFA23E7C)),
     AppToolTint(Color(0xFF371F30), Color(0xFFE7A6CE)),
   ),
+  // 休闲：紫罗兰，和阅读的靛蓝紫、音乐的品红拉开色相，游戏手柄图标更易辨认
+  'leisure': _ToolTintSpec(
+    AppToolTint(Color(0xFFEFE6F7), Color(0xFF7C4DAB)),
+    AppToolTint(Color(0xFF2E2140), Color(0xFFC69EE8)),
+  ),
 };
 // #endregion

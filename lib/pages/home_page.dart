@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：八个平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）
+// 职责：平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）
 //       与壳设置入口。
 // 对外入口：HomePage，由 app.dart 注入壳层 ToolboxController。
 // 取舍：首页只负责导航与壳设置入口，不直接访问业务库；
@@ -24,6 +24,7 @@ import '../features/calc/calc_page.dart';
 import '../features/checkin/checkin_page.dart';
 import '../features/ebook/ebook_page.dart';
 import '../features/ledger/ledger_page.dart';
+import '../features/leisure/leisure_page.dart';
 import '../features/music/music_page.dart';
 import '../features/notes/notes_page.dart';
 import '../features/timer/timer_page.dart';
@@ -67,6 +68,8 @@ final Map<String, _FeatureEntry> _features = <String, _FeatureEntry>{
   'calc': _FeatureEntry((_) => const CalcPage()),
   // 音乐同样独立存储；播放服务在离开页面后仍由原生前台服务继续。
   'music': _FeatureEntry((_) => const MusicPage()),
+  // 休闲聚合内置小游戏与本地 HTML 游戏；HTML 副本存储仍复用上网模块。
+  'leisure': _FeatureEntry((_) => const LeisurePage()),
 };
 
 // 三种布局各配一个图标：标题栏按钮显示当前布局，菜单里三项用同一套图标，便于互相对应。

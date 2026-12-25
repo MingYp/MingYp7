@@ -23,7 +23,7 @@ class ToolboxTool {
   final String description;
 }
 
-/// 八个平级入口：原有六个保持原始顺序，计算与音乐排在末尾，
+/// 平级入口顺序：旧入口保持原始相对顺序，新工具一律往末尾追加（如休闲排在音乐之后），
 /// 这样旧存档里的既有排序不受影响，归一化时只会往尾部补齐当前入口。
 /// 旧通知及悬浮返回仍使用 /timer。
 const List<ToolboxTool> toolboxTools = <ToolboxTool>[
@@ -40,6 +40,8 @@ const List<ToolboxTool> toolboxTools = <ToolboxTool>[
   ToolboxTool('calc', '计算', '计算器、房贷、税率与换算'),
   // 音乐：本地音频导入、后台播放与可拖动悬浮窗；媒体库存在自己的 music.db。
   ToolboxTool('music', '音乐', '本地音乐与悬浮播放'),
+  // 休闲：内置经典小游戏与本地 HTML 小游戏集合；HTML 文件复用上网的本地 HTML 存储。
+  ToolboxTool('leisure', '休闲', '内置小游戏与 HTML 小游戏'),
 ];
 
 // #endregion

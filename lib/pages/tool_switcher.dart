@@ -13,6 +13,7 @@ import '../features/calc/calc_page.dart';
 import '../features/checkin/checkin_page.dart';
 import '../features/ebook/ebook_page.dart';
 import '../features/ledger/ledger_page.dart';
+import '../features/leisure/leisure_page.dart';
 import '../features/music/music_page.dart';
 import '../features/notes/notes_page.dart';
 import '../features/timer/timer_page.dart';
@@ -21,7 +22,7 @@ import '../theme/app_widgets.dart';
 import '../toolbox/toolbox_domain.dart';
 
 // #region 工具页面构造
-// 八个根页面的构造入口集中在这里；参数与首页打开时保持一致，不额外预填业务数据。
+// 各工具根页面的构造入口集中在这里；参数与首页打开时保持一致，不额外预填业务数据。
 final Map<String, WidgetBuilder> _toolPageBuilders = <String, WidgetBuilder>{
   'notes': (_) => const NotesPage(),
   'ebook': (_) => const EbookPage(),
@@ -33,6 +34,8 @@ final Map<String, WidgetBuilder> _toolPageBuilders = <String, WidgetBuilder>{
   'calc': (_) => const CalcPage(),
   // 音乐页与首页共用同一控制器单例，切换工具不会打断后台播放。
   'music': (_) => const MusicPage(),
+  // 休闲页与其它工具一样独立压栈，返回时回到原工具现场。
+  'leisure': (_) => const LeisurePage(),
 };
 // #endregion
 
@@ -61,7 +64,7 @@ Future<void> showToolSwitcher(BuildContext context, String currentToolId) async 
   );
 }
 
-/// 工具切换弹层的状态无关展示：以网格列出八个工具，当前工具高亮但不可重复选择。
+/// 工具切换弹层的状态无关展示：列出全部平级工具，当前工具高亮但不可重复选择。
 class _ToolSwitcherSheet extends StatelessWidget {
   /// 构造：传入当前工具身份，用于高亮当前项。
   const _ToolSwitcherSheet({required this.currentToolId});
@@ -69,7 +72,7 @@ class _ToolSwitcherSheet extends StatelessWidget {
   /// 当前工具稳定 ID。
   final String currentToolId;
 
-  /// 弹层布局：标题、说明与八个工具入口。
+  /// 弹层布局：标题、说明与全部工具入口。
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);

@@ -57,6 +57,11 @@ _browserMenuVisibilityOptions = <MenuVisibilityOption>[
   MenuVisibilityOption(key: 'copy', label: '复制当前链接', group: '页面操作'),
   MenuVisibilityOption(key: 'external', label: '手动用系统浏览器打开', group: '页面操作'),
   MenuVisibilityOption(key: 'fullscreen', label: '整页横屏全屏', group: '页面操作'),
+  MenuVisibilityOption(
+    key: 'pureFullscreen',
+    label: '全屏模式',
+    group: '页面操作',
+  ),
   MenuVisibilityOption(key: 'reader', label: '长文阅读模式', group: '页面操作'),
   MenuVisibilityOption(key: 'offline', label: '离线长文', group: '页面操作'),
   MenuVisibilityOption(key: 'tools', label: '网页工具与搜索引擎…', group: '网页工具'),
@@ -99,6 +104,9 @@ class BrowserTabPage extends StatefulWidget {
     required this.onCloseWorkspace,
     required this.onTabBack,
     required this.onInfoChanged,
+    this.extraJsChannels,
+    this.extraDocumentStartScript,
+    this.onControllerReady,
   });
 
   /// 调用方明确想打开的网址；不把错误的签到网址自动送给搜索引擎。
@@ -108,6 +116,15 @@ class BrowserTabPage extends StatefulWidget {
   final VoidCallback onNewTab, onShowTabs, onClosedTabs;
   final Future<void> Function() onCloseWorkspace, onTabBack;
   final void Function(String url, String title) onInfoChanged;
+
+  /// 宿主页面额外注册的 JS 通道（例如休闲 HTML 游戏的局域网桥）；普通上网页不传。
+  final Map<String, void Function(JavaScriptMessage)>? extraJsChannels;
+
+  /// 在文档开始前追加执行的宿主脚本（如注入 window.MingypLan），与用户站点脚本合并下发。
+  final String? extraDocumentStartScript;
+
+  /// WebView 控制器与通道就绪后回调一次，供宿主桥持有控制器回传事件与 Promise 结果。
+  final void Function(WebViewController controller)? onControllerReady;
 
   /// 创建本页状态对象；状态的生命周期与这个路由一致。
   @override
@@ -210,6 +227,8 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
 
   // 视频自定义视图与手动整页全屏分开；系统方向操作串行，退出请求一定最后生效。
   bool _manualFullscreen = false;
+
+  // 手动全屏是否锁定横屏：false 表示休闲游戏的「全屏模式」，保持/自由旋转不强制转横屏。
   Widget? _videoWidget;
   VoidCallback? _hideVideo;
   bool _screenModeChanged = false;
@@ -452,6 +471,17 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
         onMessageReceived: (JavaScriptMessage message) =>
             _receiveColorPick(message.message),
       );
+      // 休闲 HTML 游戏等宿主传入的额外通道在首个网址加载前注册完成。
+      final Map<String, void Function(JavaScriptMessage)> extraChannels =
+          widget.extraJsChannels ?? const <String, void Function(JavaScriptMessage)>{};
+      for (final MapEntry<String, void Function(JavaScriptMessage)> entry
+          in extraChannels.entries) {
+        await _controller.addJavaScriptChannel(
+          entry.key,
+          onMessageReceived: entry.value,
+        );
+      }
+      widget.onControllerReady?.call(_controller);
       // 每个await后复核同一初始化代次，关闭标签不能继续补装网页能力。
       if (!mounted || initialization != _initializationId) return;
       await _controller.setNavigationDelegate(
@@ -619,8 +649,12 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
       final String guardPrefix = _tools.webglGuard
           ? '$kBrowserWebglGuardScript\n'
           : '';
+      // 宿主预置脚本（如休闲联机桥）放在最前，确保先于页面脚本与用户脚本执行。
+      final String hostPrefix = widget.extraDocumentStartScript == null
+          ? ''
+          : '${widget.extraDocumentStartScript}\n';
       final String combined =
-          '$guardPrefix${buildBrowserDocumentStartScript(shadowOpenPatchScript, scripts)}';
+          '$hostPrefix$guardPrefix${buildBrowserDocumentStartScript(shadowOpenPatchScript, scripts)}';
       if (_installedDocumentScript == combined) return false;
       await bridge.setDocumentScript(combined);
       _installedDocumentScript = combined;
@@ -2070,11 +2104,11 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
     unawaited(_applyScreenMode(false));
   }
 
-  /// 用户从菜单进入「整页横屏全屏」。
+  /// 用户从菜单进入整页全屏；[landscape] 为 true 时锁定横屏（横屏全屏），为 false 时保持当前方向不强制旋转（全屏模式，适合竖屏 HTML 小游戏）。
   ///
   /// 先收起查找与输入焦点，再确认这几步等待期间页面没有被换掉或用户没退出，
   /// 才真正切全屏——否则会出现「已经离开页面却仍被转成横屏」。
-  Future<void> _enterFullscreen() async {
+  Future<void> _enterFullscreen({bool landscape = true}) async {
     if (!_routeCurrent || !_hasPage || !_ready) return;
     // 请求号用于判定这次进入是否已被后续操作取代；导航代数用于判定是否换了页。
     final int request = ++_fullscreenRequestId;
@@ -2087,8 +2121,10 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
         navigation != _navigationId) {
       return;
     }
-    setState(() => _manualFullscreen = true);
-    await _applyScreenMode(true);
+    setState(() {
+      _manualFullscreen = true;
+    });
+    await _applyScreenMode(true, landscape: landscape);
   }
 
   /// 退出全屏：手动全屏与视频全屏一并收掉。
@@ -2118,18 +2154,21 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
   /// 为什么串行：切方向、切系统栏都是异步且互相影响的系统调用，
   /// 并发调用会让最终状态取决于谁后完成，出现「退出全屏却仍是横屏」。
   /// 这里用 _screenChanges 把请求排成队列，保证最后一次生效。
-  Future<void> _applyScreenMode(bool on) {
+  Future<void> _applyScreenMode(bool on, {bool landscape = true}) {
     _screenModeChanged = true;
     _screenChanges = _screenChanges.catchError((Object _) {}).then((_) async {
       // 准备进入全屏时若页面已不可见或已退出全屏，就跳过这次进入，避免方向被拉走。
       if (on && (!mounted || !_routeCurrent || !_fullscreen)) return;
       try {
         await SystemChrome.setPreferredOrientations(
+          // 全屏模式（landscape=false）传空列表交回系统方向：不强行掰成横屏，也不把正在横屏的游戏拉回竖屏。
           on
-              ? <DeviceOrientation>[
-                  DeviceOrientation.landscapeLeft,
-                  DeviceOrientation.landscapeRight,
-                ]
+              ? (landscape
+                    ? <DeviceOrientation>[
+                        DeviceOrientation.landscapeLeft,
+                        DeviceOrientation.landscapeRight,
+                      ]
+                    : <DeviceOrientation>[])
               : <DeviceOrientation>[DeviceOrientation.portraitUp],
         );
         await SystemChrome.setEnabledSystemUIMode(
@@ -3249,10 +3288,14 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
         case 'external':
           // 外部打开保持原有显式用户动作边界。
           unawaited(_openSystemBrowser());
-        // 全屏只改变当前显示，不保存新的网页会话。
+        // 横屏全屏只改变当前显示，不保存新的网页会话。
         case 'fullscreen':
-          // 全屏仍走平台能力封装，不改网页权限。
-          unawaited(_enterFullscreen());
+          // 横屏全屏锁定横屏方向，沿用原横屏游戏/视频场景。
+          unawaited(_enterFullscreen(landscape: true));
+        // 全屏模式保持当前方向不强制旋转，专为竖屏 HTML 小游戏与普通网页全屏准备。
+        case 'pureFullscreen':
+          // 传 landscape:false 进入不强制旋转的沉浸全屏。
+          unawaited(_enterFullscreen(landscape: false));
         // 元素选择器仍走原页面规则，离线文本不执行此动作。
         case 'blockPick':
           // 点选屏蔽沿用独立的选择状态机。
@@ -3356,6 +3399,12 @@ class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
           value: 'fullscreen',
           enabled: _ready && _hasPage,
           child: const Text('整页横屏全屏'),
+        ),
+        // 全屏模式：不转横屏、隐藏顶底栏与系统栏，右上角留小按钮退出。
+        PopupMenuItem<String>(
+          value: 'pureFullscreen',
+          enabled: _ready && _hasPage,
+          child: const Text('全屏模式'),
         ),
         // 长文阅读只抽取当前页的静态正文，不改原网页与脚本规则。
         PopupMenuItem<String>(

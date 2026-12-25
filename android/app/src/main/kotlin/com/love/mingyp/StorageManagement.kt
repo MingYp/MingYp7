@@ -86,7 +86,8 @@ internal object StorageManagement {
         val names = mapOf("notes.db" to "笔记数据库（含模板与历史图片快照）", "ebook.db" to "阅读数据库（含批注与最近删除）",
             "timer.db" to "时间数据库", "checkin.db" to "记忆数据库", "browser.db" to "上网数据库（含离线文本）",
             "ledger.db" to "记账数据库（含截图附件）", "calc.db" to "计算数据库",
-            "music.db" to "音乐数据库（含媒体库元数据与歌词）", "toolbox.db" to "工具箱设置数据库")
+            "music.db" to "音乐数据库（含媒体库元数据与歌词）", "toolbox.db" to "工具箱设置数据库",
+            "leisure.db" to "休闲数据库（含HTML游戏索引与内置小游戏最好成绩）")
         // 业务边界用固定白名单命名，不返回书名、笔记标题、网址或账目内容。
         for ((name, _) in BackupArchive.versions) {
             val main = File(live, "databases/$name")
@@ -101,7 +102,8 @@ internal object StorageManagement {
             Triple("笔记私有图片", images, null), Triple("书籍私有副本", File(live, "app_flutter/ebook"), null),
             Triple("本地音乐私有音频副本", File(live, "app_flutter/music"), null),
             Triple("音乐封面缓存", File(live, "files/music_covers"), null),
-            Triple("上网私有文件", File(live, "app_flutter/browser"), null), Triple("自定义桌面图片", File(live, "files/launcher"), null),
+            Triple("上网私有文件", File(live, "app_flutter/browser"), null),
+            Triple("休闲HTML小游戏私有副本", File(live, "app_flutter/leisure"), null), Triple("自定义桌面图片", File(live, "files/launcher"), null),
             Triple("应用缓存（含阅读解析缓存与临时选图）", context.cacheDir.canonicalFile, null),
             Triple("系统代码缓存", context.codeCacheDir.canonicalFile, null), Triple("网页本地数据", File(live, "app_webview"), null),
             Triple("本地回退副本", rollbacks, null), Triple("维护暂存与日志", base, rollbacks))
