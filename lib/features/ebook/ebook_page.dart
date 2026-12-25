@@ -26,13 +26,20 @@ import 'ebook_annotations_library_page.dart';
 import 'ebook_cover.dart';
 import 'ebook_pdf_page.dart';
 
-// 阅读主页「管理分组」菜单按功能类别开关；改名/解散按类别控制所有分组行。
-const List<MenuVisibilityOption> _ebookGroupMenuVisibilityOptions =
-    <MenuVisibilityOption>[
-      MenuVisibilityOption(key: 'new', label: '新建分组'),
-      MenuVisibilityOption(key: 'rename', label: '各分组「改名」入口'),
-      MenuVisibilityOption(key: 'delete', label: '各分组「解散」入口'),
-    ];
+// 阅读主页统一「菜单」可隐藏的项目；固定「菜单显示设置…」不在其中。
+// 分组改名/解散沿用类别键，已有隐藏偏好继续生效。
+const List<MenuVisibilityOption>
+_ebookMenuVisibilityOptions = <MenuVisibilityOption>[
+  MenuVisibilityOption(key: 'pdf', label: '阅读本地 PDF', group: '阅读与导入'),
+  MenuVisibilityOption(key: 'import', label: '批量导入 txt / epub', group: '阅读与导入'),
+  MenuVisibilityOption(key: 'annotations', label: '全书架批注检索', group: '阅读与导入'),
+  MenuVisibilityOption(key: 'stats', label: '阅读统计', group: '阅读与导入'),
+  MenuVisibilityOption(key: 'select', label: '批量选择 / 结束批量选择', group: '批量与切换'),
+  MenuVisibilityOption(key: 'switchTool', label: '切换工具', group: '批量与切换'),
+  MenuVisibilityOption(key: 'new', label: '新建分组', group: '分组管理'),
+  MenuVisibilityOption(key: 'rename', label: '各分组「改名」入口', group: '分组管理'),
+  MenuVisibilityOption(key: 'delete', label: '各分组「解散」入口', group: '分组管理'),
+];
 
 /// 书架入口；界面不重复解析文件，允许同一本文件导入多个独立副本。
 class EbookPage extends StatefulWidget {
@@ -93,14 +100,14 @@ class _EbookPageState extends State<EbookPage> {
     if (mounted) setState(() {});
   }
 
-  /// 打开阅读分组菜单显示设置并保存；只改菜单项显隐，不改分组数据。
+  /// 打开阅读菜单显示设置并保存；只改菜单项显隐，不改分组或书籍数据。
   Future<void> _openMenuVisibility() async {
     await MenuVisibilityStore.instance.ensureLoaded();
     if (!mounted) return;
     final List<String>? hidden = await showMenuVisibilitySheet(
       context,
-      title: '阅读分组菜单显示设置',
-      options: _ebookGroupMenuVisibilityOptions,
+      title: '阅读菜单显示设置',
+      options: _ebookMenuVisibilityOptions,
       hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ebook').toList(),
     );
     if (hidden == null || !mounted) return;
@@ -111,6 +118,153 @@ class _EbookPageState extends State<EbookPage> {
       _message('菜单显示设置已保存');
     } catch (error) {
       if (mounted) _message('保存菜单显示设置失败：$error');
+    }
+  }
+
+  /// 切换批量选择模式；进入或退出时都清空旧选区，避免隐藏书籍残留选中。
+  void _toggleSelectionMode() {
+    if (_busy) return;
+    setState(() {
+      _selecting = !_selecting;
+      _selected.clear();
+    });
+  }
+
+  /// 打开本地 PDF 选择并阅读；失败只提示原因，不改变书架数据。
+  Future<void> _openLocalPdf() async {
+    if (_busy) return;
+    try {
+      await showEbookPdfPage(context);
+    } catch (error) {
+      // 打开失败只提示原因，不影响书架状态。
+      if (mounted) _message('打开 PDF 失败：$error');
+    }
+  }
+
+  /// 构造一个带图标的菜单项，保持下拉菜单样式统一。
+  PopupMenuItem<String> _menuItem(
+    String value,
+    IconData icon,
+    String label, {
+    bool enabled = true,
+  }) => PopupMenuItem<String>(
+    value: value,
+    enabled: enabled && !_busy,
+    child: ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(label),
+    ),
+  );
+
+  /// 阅读主页唯一的下拉「菜单」：收纳原标题栏全部入口与分组管理，支持逐项显隐。
+  Widget _mainMenu() => PopupMenuButton<String>(
+    tooltip: '阅读菜单',
+    enabled: !_busy,
+    position: PopupMenuPosition.under,
+    onSelected: _onMainMenuSelected,
+    itemBuilder: (_) => buildConfigurableMenuItems<String>(
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ebook'),
+      // 动态分组动作映射到固定类别键，使所有改名行、所有解散行各共用一个开关。
+      keyOf: (String value) => value.startsWith('rename:')
+          ? 'rename'
+          : value.startsWith('delete:')
+          ? 'delete'
+          : value,
+      settingsValue: 'menuVisibility',
+      entries: <PopupMenuEntry<String>>[
+        _menuItem('pdf', Icons.picture_as_pdf_outlined, '阅读本地 PDF'),
+        _menuItem('import', Icons.library_add, '批量导入 txt / epub'),
+        // 全书架检索独立于当前分组和状态，点条目后由阅读器按批注身份定位。
+        _menuItem('annotations', Icons.format_quote, '全书架批注检索'),
+        _menuItem('stats', Icons.bar_chart_outlined, '阅读统计'),
+        const PopupMenuDivider(),
+        _menuItem(
+          'select',
+          _selecting ? Icons.close : Icons.checklist,
+          _selecting ? '结束批量选择' : '批量选择',
+        ),
+        _menuItem('switchTool', Icons.swap_horiz, '切换工具'),
+        const PopupMenuDivider(),
+        _menuItem('new', Icons.create_new_folder_outlined, '新建分组'),
+        // 每个真实分组分别生成改名与解散入口，操作始终携带稳定身份。
+        for (final EbookGroup group in _groups) ...<PopupMenuEntry<String>>[
+          _menuItem(
+            'rename:${group.id}',
+            Icons.edit_outlined,
+            '改名：${group.name}',
+          ),
+          _menuItem(
+            'delete:${group.id}',
+            Icons.folder_delete_outlined,
+            '解散：${group.name}',
+          ),
+        ],
+      ],
+    ),
+    child: const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.more_horiz),
+          SizedBox(width: 3),
+          Text('菜单'),
+        ],
+      ),
+    ),
+  );
+
+  /// 分派阅读「菜单」选中项；菜单值用「动作:分组id」编码分组操作。
+  void _onMainMenuSelected(String value) {
+    // 固定设置入口单独分派，不进入按冒号拆分组编号的分支。
+    if (value == 'menuVisibility') {
+      unawaited(_openMenuVisibility());
+      return;
+    }
+    switch (value) {
+      case 'pdf':
+        unawaited(_openLocalPdf());
+      case 'import':
+        unawaited(_import());
+      case 'annotations':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const EbookAnnotationsLibraryPage(),
+            ),
+          ),
+        );
+      case 'stats':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const EbookReadingStatisticsPage(),
+            ),
+          ),
+        );
+      case 'select':
+        _toggleSelectionMode();
+      // 工具间直接切换：打开其他工具根页，返回时仍保留阅读书架状态。
+      case 'switchTool':
+        unawaited(showToolSwitcher(context, 'ebook'));
+      // 新建分组没有现有身份，直接走创建表单而不解析不存在的分组编号。
+      case 'new':
+        unawaited(_manageGroup('new'));
+      default:
+        // 其余只接受带合法数字分组编号的 rename:/delete: 动作，未知键忽略。
+        final List<String> parts = value.split(':');
+        if (parts.length != 2 ||
+            (parts[0] != 'rename' && parts[0] != 'delete')) {
+          return;
+        }
+        final int? groupId = int.tryParse(parts[1]);
+        if (groupId == null) return;
+        EbookGroup? target;
+        for (final EbookGroup group in _groups) {
+          if (group.id == groupId) target = group;
+        }
+        if (target != null) unawaited(_manageGroup(parts[0], target));
     }
   }
 
@@ -683,119 +837,14 @@ class _EbookPageState extends State<EbookPage> {
         // 批量选择时标题改成「已选 N 本」，不再显示「阅读」。
         title: Text(_selecting ? '已选 ${_selected.length} 本' : '阅读'),
         actions: <Widget>[
-          // 工具间直接切换：打开其他工具根页，返回时仍保留阅读书架状态。
-          IconButton(
-            tooltip: '切换工具',
-            onPressed: _busy ? null : () => showToolSwitcher(context, 'ebook'),
-            icon: const Icon(Icons.swap_horiz),
-          ),
-          // PDF 阅读：直接选本地 PDF 打开，不进入书架（不改变已有书籍数据）。
-          IconButton(
-            tooltip: '阅读本地 PDF',
-            onPressed: _busy
-                ? null
-                : () async {
-                    // 打开失败时提示原因，不影响书架状态。
-                    try {
-                      await showEbookPdfPage(context);
-                    } catch (error) {
-                      // 打开失败只提示原因，不影响书架状态
-                      if (mounted) _message('打开 PDF 失败：$error'); // 页面仍在才提示
-                    }
-                  },
-            icon: const Icon(Icons.picture_as_pdf_outlined),
-          ),
-          // 全书架检索独立于当前分组和状态，点条目后由阅读器按批注身份定位。
-          IconButton(
-            tooltip: '全书架批注检索',
-            onPressed: _busy
-                ? null
-                : () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => const EbookAnnotationsLibraryPage(),
-                    ),
-                  ),
-            icon: const Icon(Icons.format_quote),
-          ),
-          // 入口一：阅读统计页（只读，不参与筛选）。
-          IconButton(
-            tooltip: '前台正文停留统计（非真实阅读量）',
-            onPressed: _busy
-                ? null
-                : () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const EbookReadingStatisticsPage(),
-                    ),
-                  ),
-            icon: const Icon(Icons.bar_chart_outlined),
-          ),
-          // 入口二：进入/退出批量选择；退出时清空已选项。
-          IconButton(
-            tooltip: _selecting ? '结束批量选择' : '批量选择',
-            onPressed: _busy
-                ? null
-                // 切换选择模式时清空旧选区，避免隐藏书籍仍留在后续批量操作内。
-                : () => setState(() {
-                    _selecting = !_selecting;
-                    _selected.clear();
-                  }),
-            icon: Icon(_selecting ? Icons.close : Icons.checklist),
-          ),
-          // 入口三：分组管理菜单——新建分组，或对每个分组改名/解散。
-          // 菜单值用「动作:分组id」编码，解析时按冒号拆开。
-          PopupMenuButton<String>(
-            tooltip: '管理分组',
-            enabled: !_busy,
-            onSelected: (String value) {
-              // 固定设置入口单独分派，不进入按冒号拆分组编号的分支。
-              if (value == 'menuVisibility') {
-                unawaited(_openMenuVisibility());
-                return;
-              }
-              // 新建分组没有现有身份，直接走创建表单而不解析不存在的分组编号。
-              if (value == 'new') {
-                unawaited(_manageGroup('new'));
-                return;
-              }
-              final List<String> parts = value.split(':');
-              final EbookGroup group = _groups.firstWhere(
-                (EbookGroup g) => g.id == int.parse(parts[1]),
-              );
-              unawaited(_manageGroup(parts[0], group));
-            },
-            itemBuilder: (_) => buildConfigurableMenuItems<String>(
-              hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ebook'),
-              // 动态分组动作映射到固定类别键，使所有改名行、所有解散行各共用一个开关。
-              keyOf: (String value) => value.startsWith('rename:')
-                  ? 'rename'
-                  : value.startsWith('delete:')
-                  ? 'delete'
-                  : 'new',
-              settingsValue: 'menuVisibility',
-              entries: <PopupMenuEntry<String>>[
-                const PopupMenuItem(value: 'new', child: Text('新建分组')),
-                // 每个真实分组分别生成改名与解散入口，操作始终携带稳定身份。
-                for (final EbookGroup group
-                    in _groups) ...<PopupMenuEntry<String>>[
-                  PopupMenuItem(
-                    value: 'rename:${group.id}',
-                    child: Text('改名：${group.name}'),
-                  ),
-                  PopupMenuItem(
-                    value: 'delete:${group.id}',
-                    child: Text('解散：${group.name}'),
-                  ),
-                ],
-              ],
+          // 多选时仅保留一个一键退出按钮；其余原标题栏入口全部收进下方「菜单」。
+          if (_selecting)
+            IconButton(
+              tooltip: '结束批量选择',
+              onPressed: _busy ? null : _toggleSelectionMode,
+              icon: const Icon(Icons.close),
             ),
-            icon: const Icon(Icons.create_new_folder_outlined),
-          ),
-          // 入口四：批量导入 txt / epub。
-          IconButton(
-            tooltip: '批量导入 txt / epub',
-            onPressed: _busy ? null : _import,
-            icon: const Icon(Icons.library_add),
-          ),
+          _mainMenu(),
         ],
       ),
       // 窗口变矮、大字或键盘出现时，页头可独立滚动，列表仍保留可见空间。

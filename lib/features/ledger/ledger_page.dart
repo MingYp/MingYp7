@@ -42,16 +42,23 @@ import 'ledger_templates_page.dart';
 import 'ledger_saved_filters.dart';
 import 'ledger_saved_filter_domain.dart';
 
-// 记账主页「更多记账工具」菜单可隐藏的项目；底部固定设置入口不在其中。
+// 记账主页统一「菜单」可隐藏的项目；原有 7 个工具键保持不变，旧隐藏配置继续生效。
 const List<MenuVisibilityOption> _ledgerMenuVisibilityOptions =
     <MenuVisibilityOption>[
-      MenuVisibilityOption(key: 'plans', label: '存钱计划 / 分期还款'),
-      MenuVisibilityOption(key: 'aa', label: 'AA 分摊'),
-      MenuVisibilityOption(key: 'debts', label: '借入借出 / 报销登记'),
-      MenuVisibilityOption(key: 'credit_cards', label: '信用卡'),
-      MenuVisibilityOption(key: 'jobs', label: '求职进度'),
-      MenuVisibilityOption(key: 'screenshot', label: '截图识别记账'),
-      MenuVisibilityOption(key: 'month_start', label: '账期起始日'),
+      MenuVisibilityOption(key: 'calendar', label: '按天日历视图', group: '常用操作'),
+      MenuVisibilityOption(key: 'importCsv', label: '导入本应用 CSV', group: '常用操作'),
+      MenuVisibilityOption(key: 'refresh', label: '刷新数据', group: '常用操作'),
+      MenuVisibilityOption(key: 'recurring', label: '固定收支待确认', group: '管理'),
+      MenuVisibilityOption(key: 'templates', label: '常用模板管理与使用', group: '管理'),
+      MenuVisibilityOption(key: 'categories', label: '分类管理', group: '管理'),
+      MenuVisibilityOption(key: 'plans', label: '存钱计划 / 分期还款', group: '更多工具'),
+      MenuVisibilityOption(key: 'aa', label: 'AA 分摊', group: '更多工具'),
+      MenuVisibilityOption(key: 'debts', label: '借入借出 / 报销登记', group: '更多工具'),
+      MenuVisibilityOption(key: 'credit_cards', label: '信用卡', group: '更多工具'),
+      MenuVisibilityOption(key: 'jobs', label: '求职进度', group: '更多工具'),
+      MenuVisibilityOption(key: 'screenshot', label: '截图识别记账', group: '更多工具'),
+      MenuVisibilityOption(key: 'month_start', label: '账期起始日', group: '更多工具'),
+      MenuVisibilityOption(key: 'switch', label: '切换工具', group: '其他'),
     ];
 
 // #region 页面与快照
@@ -147,6 +154,7 @@ class _LedgerPageState extends State<LedgerPage> {
     final List<String>? hidden = await showMenuVisibilitySheet(
       context,
       title: '记账菜单显示设置',
+      // 设置项与统一菜单中的全部分组共用同一份 options。
       options: _ledgerMenuVisibilityOptions,
       hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ledger').toList(),
     );
@@ -879,168 +887,166 @@ class _LedgerPageState extends State<LedgerPage> {
     child: _buildScaffold(),
   );
 
-  // 只拆分页面承载，不改变原有表单、筛选或 Navigator 行为。
-  Widget _buildScaffold() => Scaffold(
-    appBar: AppBar(
-      title: const Text('记账'),
-      actions: <Widget>[
-        // 工具间直接切换：打开其他工具根页，返回时仍保留当前账本与月份。
-        IconButton(
-          tooltip: '切换工具',
-          onPressed: () => showToolSwitcher(context, 'ledger'),
-          icon: const Icon(Icons.swap_horiz),
+  /// 构造一个带图标的菜单项；enabled 按原标题栏按钮各自的可用条件传入。
+  PopupMenuItem<String> _menuItem(
+    String value,
+    IconData icon,
+    String label, {
+    bool enabled = true,
+  }) => PopupMenuItem<String>(
+    value: value,
+    enabled: enabled,
+    child: ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(label),
+    ),
+  );
+
+  /// 记账主页统一的「菜单」按钮：收纳原标题栏全部图标入口与更多工具，支持逐项显隐。
+  Widget _mainMenu() => PopupMenuButton<String>(
+    tooltip: '记账菜单',
+    position: PopupMenuPosition.under,
+    onSelected: _onMainMenuSelected,
+    itemBuilder: (_) => buildConfigurableMenuItems<String>(
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ledger'),
+      keyOf: (String value) => value,
+      settingsValue: 'menuVisibility',
+      entries: <PopupMenuEntry<String>>[
+        // 日历视图按天查看当前月份支出，只读打开不修改账本。
+        _menuItem('calendar', Icons.calendar_month_outlined, '按天日历视图'),
+        // 导入仍需逐条预览，菜单动作只打开原导入流程。
+        _menuItem(
+          'importCsv',
+          Icons.file_upload_outlined,
+          '导入本应用 CSV',
+          enabled: _canWrite,
         ),
-        // 日历视图：按天查看所选月份支出，只读打开不修改账本。
-        IconButton(
-          tooltip: '按天日历视图',
-          onPressed: () => Navigator.of(context).push<void>(
+        _menuItem(
+          'refresh',
+          Icons.refresh,
+          '刷新数据',
+          enabled: !_refreshing && !_deleting && !_editorOpen,
+        ),
+        const PopupMenuDivider(),
+        _menuItem(
+          'recurring',
+          Icons.event_repeat_outlined,
+          '固定收支待确认',
+          enabled: _canWrite,
+        ),
+        _menuItem(
+          'templates',
+          Icons.bookmarks_outlined,
+          '常用模板管理与使用',
+          enabled: _canWrite,
+        ),
+        _menuItem(
+          'categories',
+          Icons.category_outlined,
+          '分类管理',
+          enabled: _canWrite,
+        ),
+        const PopupMenuDivider(),
+        _menuItem('plans', Icons.savings_outlined, '存钱计划 / 分期还款'),
+        _menuItem('aa', Icons.groups_outlined, 'AA 分摊'),
+        _menuItem('debts', Icons.handshake_outlined, '借入借出 / 报销登记'),
+        _menuItem('credit_cards', Icons.credit_card_outlined, '信用卡'),
+        _menuItem('jobs', Icons.work_outline, '求职进度'),
+        _menuItem(
+          'screenshot',
+          Icons.photo_camera_back_outlined,
+          '截图识别记账（选支付截图自动填金额时间）',
+        ),
+        _menuItem('month_start', Icons.event_outlined, '账期起始日（按发工资日算月）'),
+        const PopupMenuDivider(),
+        // 工具间直接切换：打开其他工具根页，返回时仍保留当前账本与月份。
+        _menuItem('switch', Icons.swap_horiz, '切换工具'),
+      ],
+    ),
+    child: const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.more_horiz),
+          SizedBox(width: 3),
+          Text('菜单'),
+        ],
+      ),
+    ),
+  );
+
+  /// 分派记账「菜单」选中项；菜单只触发原页面/流程，不直接改写账目。
+  void _onMainMenuSelected(String action) {
+    switch (action) {
+      case 'calendar':
+        unawaited(
+          Navigator.of(context).push<void>(
             MaterialPageRoute<void>(
               builder: (_) => LedgerCalendarPage(initialMonth: _month),
             ),
           ),
-          icon: const Icon(Icons.calendar_month_outlined),
-        ),
-        // 导入必须经过逐条预览，顶栏动作只打开路由，不直接写账本。
-        IconButton(
-          tooltip: '导入本应用CSV',
-          onPressed: _canWrite ? _importCsv : null,
-          icon: const Icon(Icons.file_upload_outlined),
-        ),
-        // 顶栏四个入口：固定收支、模板管理、分类管理、刷新。
-        // 前三个要求可写，刷新则要求当前没有正在进行的刷新/删除/编辑。
-        IconButton(
-          tooltip: '固定收支待确认',
-          onPressed: _canWrite ? _manageRecurring : null,
-          icon: const Icon(Icons.event_repeat_outlined),
-        ),
-        IconButton(
-          tooltip: '常用模板管理与使用',
-          onPressed: _canWrite ? _manageTemplates : null,
-          icon: const Icon(Icons.bookmarks_outlined),
-        ),
-        IconButton(
-          tooltip: '分类管理',
-          onPressed: _canWrite ? _manageCategories : null,
-          icon: const Icon(Icons.category_outlined),
-        ),
-        // 更多工具菜单：存钱计划、分期还款与 AA 分摊，均为独立工具不写账本。
-        PopupMenuButton<String>(
-          tooltip: '更多记账工具',
-          icon: const Icon(Icons.widgets_outlined),
-          onSelected: (String action) {
-            // 菜单只负责打开对应工具页面，不直接修改任何账目。
-            if (action == 'plans') {
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => const LedgerPlansPage(),
-                ),
-              );
-            } else if (action == 'aa') {
-              // 选择 AA 分摊时打开独立计算页
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const LedgerAaPage()),
-              );
-            } else if (action == 'debts') {
-              // 借入借出/报销登记独立页，不写流水账户预算
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => const LedgerDebtsPage(),
-                ),
-              );
-            } else if (action == 'credit_cards') {
-              // 信用卡登记独立页，不写流水不自动扣款
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => const LedgerCreditCardsPage(),
-                ),
-              );
-            } else if (action == 'jobs') {
-              // 求职进度独立页，阶段与复盘由用户维护
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const LedgerJobsPage()),
-              );
-            } else if (action == 'screenshot') {
-              // 截图识别：本地 OCR 后预填收支表单
-              unawaited(_screenshotEntry());
-            } else if (action == 'month_start') {
-              // 账期起始日偏好，只影响流水窗口统计
-              unawaited(_editMonthStartDay());
-            } else if (action == 'menuVisibility') {
-              // 固定恢复入口：打开菜单显示设置弹窗。
-              unawaited(_openMenuVisibility());
-            }
-          },
-          itemBuilder: (_) => buildConfigurableMenuItems<String>(
-            hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ledger'),
-            keyOf: (String value) => value,
-            settingsValue: 'menuVisibility',
-            entries: const <PopupMenuEntry<String>>[
-              PopupMenuItem<String>(
-                value: 'plans',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.savings_outlined),
-                  title: Text('存钱计划 / 分期还款'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'aa',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.groups_outlined),
-                  title: Text('AA 分摊'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'debts',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.handshake_outlined),
-                  title: Text('借入借出 / 报销登记'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'credit_cards',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.credit_card_outlined),
-                  title: Text('信用卡'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'jobs',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.work_outline),
-                  title: Text('求职进度'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'screenshot',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.photo_camera_back_outlined),
-                  title: Text('截图识别记账（选支付截图自动填金额时间）'),
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'month_start',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.event_outlined),
-                  title: Text('账期起始日（按发工资日算月）'),
-                ),
-              ),
-            ],
+        );
+      case 'importCsv':
+        unawaited(_importCsv());
+      case 'refresh':
+        unawaited(_reload());
+      case 'recurring':
+        unawaited(_manageRecurring());
+      case 'templates':
+        unawaited(_manageTemplates());
+      case 'categories':
+        unawaited(_manageCategories());
+      case 'plans':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const LedgerPlansPage()),
           ),
-        ),
-        IconButton(
-          tooltip: '刷新数据',
-          onPressed: _refreshing || _deleting || _editorOpen ? null : _reload,
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
-    ),
+        );
+      case 'aa':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const LedgerAaPage()),
+          ),
+        );
+      case 'debts':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const LedgerDebtsPage()),
+          ),
+        );
+      case 'credit_cards':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => const LedgerCreditCardsPage(),
+            ),
+          ),
+        );
+      case 'jobs':
+        unawaited(
+          Navigator.of(context).push<void>(
+            MaterialPageRoute<void>(builder: (_) => const LedgerJobsPage()),
+          ),
+        );
+      case 'screenshot':
+        // 截图识别走本地 OCR 预填流程。
+        unawaited(_screenshotEntry());
+      case 'month_start':
+        // 账期起始日偏好只影响流水窗口统计。
+        unawaited(_editMonthStartDay());
+      case 'switch':
+        unawaited(showToolSwitcher(context, 'ledger'));
+      // 固定恢复入口：打开菜单显示设置弹窗。
+      case 'menuVisibility':
+        unawaited(_openMenuVisibility());
+    }
+  }
+
+  // 只拆分页面承载，不改变原有表单、筛选或 Navigator 行为。
+  Widget _buildScaffold() => Scaffold(
+    appBar: AppBar(title: const Text('记账'), actions: <Widget>[_mainMenu()]),
     body: SafeArea(top: false, bottom: false, child: _buildBody()),
     // 「记一笔」悬浮按钮只在流水/报表两页出现：
     // 账户页与预算页的核心动作是它们自己的，不该被记一笔入口抢走。

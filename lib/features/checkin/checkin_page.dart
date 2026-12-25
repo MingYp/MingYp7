@@ -1543,16 +1543,19 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            // 正常页专有：查看归档、新建项目。
-            if (!widget.archivedOnly) ...<Widget>[
-              TextButton.icon(
-                onPressed: writeBlocked || _multiSelecting ? null : _edit,
-                icon: const Icon(Icons.add),
-                label: const Text('新建'),
-              ),
-            ],
+            // 「新建」已移到底部右下角悬浮按钮，顶栏只保留管理图标与「记忆管理」菜单。
           ],
         ),
+        // 右下角固定悬浮「新建」按钮；归档页与多选态不显示，禁写时置灰。
+        floatingActionButton: !widget.archivedOnly && !_multiSelecting
+            ? FloatingActionButton.extended(
+                heroTag: 'checkin-create-entry',
+                onPressed: writeBlocked ? null : () => unawaited(_edit()),
+                icon: const Icon(Icons.add),
+                label: const Text('新建'),
+              )
+            : null,
+        floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
         // 正文三态：首次加载中 / 首次加载失败（错误页+重试）/ 正常可刷新列表。
         body: !_loaded
             ? _loadError == null
@@ -1605,7 +1608,13 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
                       )
                     else
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                        // 非归档页底部多留悬浮「新建」按钮高度，避免滚动到底时挡住最后一张卡片操作区。
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          0,
+                          16,
+                          widget.archivedOnly ? 24 : 96,
+                        ),
                         // 项目列表：每项一张卡，选中的那项下面再展开月历详情。
                         sliver: SliverList.builder(
                           itemCount: visible.length,
