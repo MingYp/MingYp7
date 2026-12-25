@@ -27,6 +27,9 @@ class MingypLanBridge {
   static const String channelName = 'MingypLanNative';
 
   final Future<void> Function() _onOpenPanel;
+
+  /// 当前这款 HTML 游戏绑定的默认联机端口（0 或 null 表示未自定义，走全局默认与备用候选）。
+  int? preferredLanPort;
   WebViewController? _controller;
   StreamSubscription<Map<String, Object?>>? _stateSub;
   StreamSubscription<LanIncomingMessage>? _msgSub;
@@ -79,9 +82,14 @@ class MingypLanBridge {
       switch (op) {
         case 'createRoom':
           final Map<String, Object?> options = _mapOf(req['options']);
+          final Object? portRaw = options['port'];
+          final int? boundPort = (preferredLanPort != null && preferredLanPort != 0)
+              ? preferredLanPort
+              : null;
           result = await LanRoomManager.instance.createRoom(
             maxPlayers: (options['maxPlayers'] as num?)?.toInt() ?? 8,
             playerName: options['playerName']?.toString(),
+            fixedListenPort: portRaw is num ? portRaw.toInt() : boundPort,
           );
           break;
         case 'joinRoom':

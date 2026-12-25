@@ -15,17 +15,21 @@ import 'lan_room_manager.dart';
 
 /// 局域网对战原生面板组件。
 class LanRoomPanel extends StatefulWidget {
-  const LanRoomPanel({super.key});
+  const LanRoomPanel({super.key, this.initialPort});
+
+  /// 当前游戏绑定的默认建房端口；为 0 或 null 时填入全局默认端口 7521。
+  final int? initialPort;
 
   /// 以便捷静态方法弹出面板；Promise 在面板关闭时完成。
-  static Future<void> show(BuildContext context) async {
+  static Future<void> show(BuildContext context, {int? initialPort}) async {
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (BuildContext sheetContext) => const LanRoomPanel(),
+      builder: (BuildContext sheetContext) =>
+          LanRoomPanel(initialPort: initialPort),
     );
   }
 
@@ -41,6 +45,8 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
   final TextEditingController _targetController = TextEditingController();
   final TextEditingController _codeController = TextEditingController();
   final TextEditingController _renameController = TextEditingController();
+  // 建房监听端口输入框：初始填当前游戏绑定端口或全局默认端口，房主可临时修改。
+  late final TextEditingController _portController;
 
   StreamSubscription<Map<String, Object?>>? _stateSub;
   int _maxPlayers = 8;
@@ -50,6 +56,10 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
   @override
   void initState() {
     super.initState();
+    final int initPort = (widget.initialPort != null && widget.initialPort != 0)
+        ? widget.initialPort!
+        : LanRoomProtocol.defaultPort;
+    _portController = TextEditingController(text: '$initPort');
     _stateSub = _manager.stateChanges.listen((Map<String, Object?> state) {
       if (!mounted) return;
       setState(() {});
@@ -63,6 +73,7 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
     _targetController.dispose();
     _codeController.dispose();
     _renameController.dispose();
+    _portController.dispose();
     super.dispose();
   }
 
@@ -277,13 +288,28 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                // 联机监听端口：默认带这款游戏的绑定端口，也可在弹窗里临时改其它端口再建房。
+                TextField(
+                  controller: _portController,
+                  enabled: !disabled,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: '监听端口',
+                    helperText: '范围 1024～65535；默认带这款游戏绑定的端口，改这里只影响本次建房',
+                    prefixIcon: Icon(Icons.settings_ethernet),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: disabled
                       ? null
                       : () => _runAction(() async {
+                          final int p =
+                              int.tryParse(_portController.text.trim()) ?? -1;
                           await _manager.createRoom(
                             maxPlayers: _maxPlayers,
                             playerName: _nameController.text,
+                            fixedListenPort: p,
                           );
                         }),
                   icon: const Icon(Icons.add_home_outlined),

@@ -261,6 +261,7 @@ class LanRoomManager {
   Future<Map<String, Object?>> createRoom({
     int maxPlayers = 8,
     String? playerName,
+    int? fixedListenPort,
   }) async {
     if (_inRoom || _connecting) {
       throw StateError('当前已在房间中，请先离开当前房间');
@@ -276,15 +277,29 @@ class LanRoomManager {
     _emitState();
     try {
       HttpServer? boundServer;
-      // 按优先级依次尝试候选端口：默认端口被占用时先换备用端口，再退回系统随机端口。
-      final List<int> portCandidates = <int>[LanRoomProtocol.defaultPort, 7752, 11985, 0];
-      for (int i = 0; i < portCandidates.length; i++) {
+      // 非空非 0 的 port 代表用户/游戏明确绑定的固定端口：被占用时明确报错，不静默换端口。
+      final int? fixedPort = (fixedListenPort == null || fixedListenPort == 0)
+          ? null
+          : fixedListenPort;
+      if (fixedPort != null) {
+        if (fixedPort < 1024 || fixedPort > 65535) {
+          throw StateError('自定义端口需在 1024～65535 之间（避免低端口权限限制），0 或留空使用默认');
+        }
         try {
-          boundServer = await HttpServer.bind(InternetAddress.anyIPv4, portCandidates[i]);
-          break;
+          boundServer = await HttpServer.bind(InternetAddress.anyIPv4, fixedPort);
         } on SocketException {
-          // 当前端口被其它应用占用时继续尝试下一个候选，最后一个 0 由系统分配空闲端口。
-          if (i == portCandidates.length - 1) rethrow;
+          throw StateError('端口 $fixedPort 已被占用（可能已有其它房间或应用监听），请换一个端口');
+        }
+      } else {
+        // 未指定固定端口时按优先级尝试默认与备用候选，默认端口被占用可自动换空闲端口。
+        final List<int> portCandidates = <int>[LanRoomProtocol.defaultPort, 7752, 11985, 0];
+        for (int i = 0; i < portCandidates.length; i++) {
+          try {
+            boundServer = await HttpServer.bind(InternetAddress.anyIPv4, portCandidates[i]);
+            break;
+          } on SocketException {
+            if (i == portCandidates.length - 1) rethrow;
+          }
         }
       }
       final HttpServer server = boundServer!;
@@ -324,7 +339,7 @@ class LanRoomManager {
     } catch (error) {
       _connecting = false;
       _inRoom = false;
-      _error = '创建房间失败：$error';
+      _error = error is StateError ? error.message.toString() : '创建房间失败：$error';
       _emitState();
       rethrow;
     }

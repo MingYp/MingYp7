@@ -21,6 +21,7 @@ import 'lan/lan_bridge.dart';
 import 'lan/lan_panel.dart';
 import 'leisure_domain.dart';
 import 'leisure_game_server.dart';
+import 'leisure_store.dart';
 
 /// 休闲 HTML 游戏单页运行页；内部嵌入上网工具的单标签浏览器组件。
 class LeisureHtmlPlayerPage extends StatefulWidget {
@@ -50,12 +51,26 @@ class _LeisureHtmlPlayerPageState extends State<LeisureHtmlPlayerPage> {
   bool _panelOpen = false;
   NavigatorState? _rootNavigator;
 
+  // 这款游戏绑定的自定义联机端口（0 表示未绑定，建房走全局默认 7521）。
+  int _customLanPort = 0;
+
   /// 页面创建即启动专属本地回环服务，并初始化本页专属的局域网桥。
   @override
   void initState() {
     super.initState();
     _lanBridge = MingypLanBridge(onOpenPanel: _openLanPanel);
+    unawaited(_loadLanPort());
     unawaited(_startServer());
+  }
+
+  /// 读取这款游戏在列表里设置的固定联机端口并交给桥；失败按未绑定处理不影响单机。
+  Future<void> _loadLanPort() async {
+    try {
+      final int port = await LeisureStore.readHtmlLanPort(widget.game.id);
+      if (!mounted) return;
+      _customLanPort = port;
+      _lanBridge.preferredLanPort = port != 0 ? port : null;
+    } catch (_) {}
   }
 
   @override
@@ -101,7 +116,10 @@ class _LeisureHtmlPlayerPageState extends State<LeisureHtmlPlayerPage> {
     if (!mounted) return;
     _panelOpen = true;
     try {
-      await LanRoomPanel.show(context);
+      await LanRoomPanel.show(
+        context,
+        initialPort: _customLanPort != 0 ? _customLanPort : null,
+      );
     } finally {
       _panelOpen = false;
     }

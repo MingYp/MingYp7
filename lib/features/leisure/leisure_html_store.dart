@@ -153,6 +153,12 @@ abstract final class LeisureHtmlStore {
     );
     // 数据库里没有这条记录时不假装删除成功，避免重复点删报错或误删文件。
     if (removed == 0) throw StateError('这款游戏已不在列表中，请刷新');
+    // 顺手清理这款游戏绑定的自定义联机端口键，避免残留无用偏好。
+    await database.delete(
+      'leisure_prefs',
+      where: 'key = ?',
+      whereArgs: <Object?>['html_lan_port_${game.id}'],
+    );
     await LeisureGameServers.stopFor(game.id);
     // 删除磁盘副本前核对 dir_token 形状，损坏记录也不能把删除扩展到其它目录。
     if (_tokenPattern.hasMatch(game.dirToken)) {

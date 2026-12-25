@@ -20,9 +20,11 @@ import 'builtin/memory_match_page.dart';
 import 'builtin/minesweeper_page.dart';
 import 'builtin/slide_puzzle_page.dart';
 import 'builtin/snake_page.dart';
+import 'lan/lan_room_manager.dart';
 import 'leisure_domain.dart';
 import 'leisure_html_player_page.dart';
 import 'leisure_html_store.dart';
+import 'leisure_store.dart';
 
 // #region 内置游戏目录
 /// 内置小游戏卡片元数据：标题、一句话玩法说明、图标、主题色与页面构造器。
@@ -118,6 +120,8 @@ class _LeisurePageState extends State<LeisurePage>
   bool _importing = false;
   String? _error;
   List<LeisureHtmlGame> _games = const <LeisureHtmlGame>[];
+  // 各 HTML 游戏绑定的自定义联机端口（键为游戏 id，值为 0 表示跟随全局默认端口）。
+  final Map<int, int> _lanPorts = <int, int>{};
 
   /// 初始化加载 HTML 游戏列表；不阻塞首帧渲染。
   @override
@@ -159,9 +163,17 @@ class _LeisurePageState extends State<LeisurePage>
         final int cmp = tb.compareTo(ta);
         return cmp != 0 ? cmp : b.id.compareTo(a.id);
       });
+      // 一并读出每款游戏绑定的联机端口，用于在文件名后面直接展示自定义端口徽标。
+      final Map<int, int> ports = <int, int>{};
+      for (final LeisureHtmlGame g in sorted) {
+        ports[g.id] = await LeisureStore.readHtmlLanPort(g.id);
+      }
       if (!mounted) return;
       setState(() {
         _games = List<LeisureHtmlGame>.unmodifiable(sorted);
+        _lanPorts
+          ..clear()
+          ..addAll(ports);
         _loading = false;
         _error = null;
       });
@@ -226,7 +238,35 @@ class _LeisurePageState extends State<LeisurePage>
     unawaited(_refreshHtmlGames());
   }
 
-  // 列表「更多操作」只保留游玩/重命名/删除；需要多标签浏览时用户可在游玩页菜单里新建或切换标签。
+  /// 设置这款 HTML 游戏固定使用的局域网建房端口：存 leisure_prefs（不改库表），重启/重进都记住。
+  Future<void> _editLanPort(LeisureHtmlGame game) async {
+    final int current = _lanPorts[game.id] ?? 0;
+    final String? input = await showDialog<String>(
+      context: context,
+      builder: (_) => _LanPortDialog(
+        gameTitle: game.title,
+        initialPort: current,
+      ),
+    );
+    if (input == null) return;
+    final String trimmed = input.trim();
+    final int port = trimmed.isEmpty ? 0 : (int.tryParse(trimmed) ?? -1);
+    try {
+      await LeisureStore.writeHtmlLanPort(game.id, port);
+      await _refreshHtmlGames();
+      _message(
+        port == 0
+            ? '已恢复默认联机端口'
+            : '已为「${game.title}」固定联机端口 $port',
+      );
+    } on FormatException catch (error) {
+      _message(error.message);
+    } catch (error) {
+      _message('端口保存失败：$error');
+    }
+  }
+
+  // 列表「更多操作」提供游玩、重命名、设置联机端口、删除；多标签浏览可在游玩页菜单里新建或切换。
 
   /// 弹出重命名对话框；确认后只更新展示标题，不动文件与游戏存档。
   Future<void> _renameHtmlGame(LeisureHtmlGame game) async {
@@ -491,19 +531,58 @@ class _LeisurePageState extends State<LeisurePage>
                                 leading: const CircleAvatar(
                                   child: Icon(Icons.sports_esports_outlined),
                                 ),
-                                title: Text(game.title),
-                                subtitle: Text(
-                                  '${formatLeisureBytes(game.byteSize)} · ${leisurePlayTimeLabel(game.lastPlayedAt, now)}',
+                                // 自定义联机端口以 :端口号 徽标固定显示在游戏名后面，一眼可见。
+                                title: Row(
+                                  children: <Widget>[
+                                    Flexible(
+                                      child: Text(
+                                        game.title,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if ((_lanPorts[game.id] ?? 0) != 0)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 6),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: theme.colorScheme.primary
+                                                .withValues(alpha: 0.12),
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            ':${_lanPorts[game.id]}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: theme.colorScheme.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
+                                subtitle: Text(
+                                  '${formatLeisureBytes(game.byteSize)} · ${leisurePlayTimeLabel(game.lastPlayedAt, now)}\n'
+                                  '联机端口：${(_lanPorts[game.id] ?? 0) != 0 ? '${_lanPorts[game.id]}（自定义固定）' : '默认 ${LanRoomProtocol.defaultPort}（未单独绑定）'}',
+                                ),
+                                isThreeLine: true,
                                 onTap: () => unawaited(_openHtmlGame(game)),
                                 trailing: PopupMenuButton<String>(
                                   tooltip: '更多操作',
                                   onSelected: (String action) {
-                                    // 按菜单键分发到开始、重命名或删除分支。
+                                    // 按菜单键分发到开始、重命名、端口设置或删除分支。
                                     if (action == 'play') {
                                       unawaited(_openHtmlGame(game));
                                     } else if (action == 'rename') {
                                       unawaited(_renameHtmlGame(game));
+                                    } else if (action == 'port') {
+                                      unawaited(_editLanPort(game));
                                     } else if (action == 'delete') {
                                       unawaited(_deleteHtmlGame(game));
                                     }
@@ -516,6 +595,10 @@ class _LeisurePageState extends State<LeisurePage>
                                     PopupMenuItem<String>(
                                       value: 'rename',
                                       child: Text('重命名'),
+                                    ),
+                                    PopupMenuItem<String>(
+                                      value: 'port',
+                                      child: Text('设置联机端口'),
                                     ),
                                     PopupMenuItem<String>(
                                       value: 'delete',
@@ -576,6 +659,66 @@ class _RenameGameDialogState extends State<_RenameGameDialog> {
       FilledButton(
         onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
         child: const Text('确定'),
+      ),
+    ],
+  );
+}
+
+/// 每款游戏固定联机端口设置对话框：留空或填 0 恢复默认，控制器由自身 State 安全释放。
+class _LanPortDialog extends StatefulWidget {
+  const _LanPortDialog({required this.gameTitle, required this.initialPort});
+
+  final String gameTitle;
+  final int initialPort;
+
+  @override
+  State<_LanPortDialog> createState() => _LanPortDialogState();
+}
+
+class _LanPortDialogState extends State<_LanPortDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialPort == 0 ? '' : widget.initialPort.toString(),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('联机端口 · ${widget.gameTitle}'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: '固定联机端口（1024～65535）',
+            hintText: '留空恢复默认 ${LanRoomProtocol.defaultPort}',
+            helperText: '留空或填 0 恢复默认；设置后建房固定用此端口',
+          ),
+          onSubmitted: (String v) => Navigator.of(context).pop(v.trim()),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          '只绑定在这款游戏上，不改文件名、不影响本地存档；好友加入填建房后房主面板显示的地址端口即可。',
+          style: TextStyle(fontSize: 12),
+        ),
+      ],
+    ),
+    actions: <Widget>[
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+        child: const Text('保存'),
       ),
     ],
   );

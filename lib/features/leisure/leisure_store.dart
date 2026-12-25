@@ -34,4 +34,22 @@ abstract final class LeisureStore {
       'value': value.toString(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
+
+  /// 每款 HTML 游戏绑定的自定义局域网建房端口键名（存 leisure_prefs，不改库表结构）。
+  static String htmlLanPortKey(int gameId) => 'html_lan_port_$gameId';
+
+  /// 读取该 HTML 游戏绑定的联机端口；未设置或已失效（越界）时返回 0，表示跟随全局默认端口。
+  static Future<int> readHtmlLanPort(int gameId) async {
+    final int value = await readInt(htmlLanPortKey(gameId), fallback: 0);
+    if (value < 1024 || value > 65535) return 0;
+    return value;
+  }
+
+  /// 保存该 HTML 游戏绑定的联机端口；传 0 表示清除绑定恢复默认端口，合法范围为 1024～65535。
+  static Future<void> writeHtmlLanPort(int gameId, int port) async {
+    if (port != 0 && (port < 1024 || port > 65535)) {
+      throw FormatException('端口需在 1024～65535 之间，填 0 或留空恢复默认');
+    }
+    await writeInt(htmlLanPortKey(gameId), port);
+  }
 }
