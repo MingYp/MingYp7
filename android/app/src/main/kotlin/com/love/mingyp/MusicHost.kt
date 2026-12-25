@@ -504,11 +504,9 @@ internal object MusicHost {
             result.error("OVERLAY_PERMISSION_DENIED", "请先允许显示在其他应用上层。", null)
             return
         }
-        // 只认识桌面歌词/透明歌词/状态栏歌词，其它样式值统一按迷你播放器处理。
+        // 只接受八种已知悬浮样式标识，其它样式值统一按迷你播放器处理。
         val normalized = when (style) {
-            "lyrics" -> "lyrics"
-            "transparent" -> "transparent"
-            "statusBar" -> "statusBar"
+            "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl" -> style
             else -> "mini"
         }
         overlayStyle = normalized
@@ -633,7 +631,7 @@ internal object MusicHost {
         onPlaybackWarning(message)
     }
 
-    /** 处理悬浮引擎调用：ready、播放命令、窗口尺寸、关闭与打开应用。 */
+    /** 处理悬浮引擎调用：ready、播放命令、窗口尺寸、窗口拖动位移、关闭与打开应用。 */
     private fun handleOverlayCall(
         owner: MusicOverlayService,
         connection: OverlayConnection,
@@ -698,6 +696,23 @@ internal object MusicHost {
                 } catch (error: RuntimeException) {
                     // 窗口已关闭或系统拒绝更新时把原因带给悬浮界面显示。
                     result.error("OVERLAY_RESIZE_FAILED", "调整悬浮窗失败：${error.message}", null)
+                }
+            }
+            // moveBy：悬浮 Flutter 把手或歌词文字拖动时发来的逻辑像素相对位移。
+            "moveBy" -> {
+                val args = call.arguments as? Map<*, *>
+                val dx = (args?.get("dx") as? Number)?.toDouble()
+                val dy = (args?.get("dy") as? Number)?.toDouble()
+                if (dx == null || dy == null) {
+                    result.error("INVALID_MOVE", "拖动位移参数无效。", null)
+                    return
+                }
+                // 位移失败只回传错误给悬浮 Dart（内部会忽略，不打断播放与悬浮窗）。
+                try {
+                    owner.moveWindowBy(dx, dy)
+                    result.success(null)
+                } catch (error: RuntimeException) {
+                    result.error("OVERLAY_MOVE_FAILED", "移动悬浮窗失败：${error.message}", null)
                 }
             }
             // hideOverlay：与主界面关闭共用同一条流程。

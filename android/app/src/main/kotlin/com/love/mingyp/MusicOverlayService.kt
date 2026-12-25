@@ -1,10 +1,10 @@
 // ─────────────────────────────────────────────────────────────
 // 职责：音乐桌面悬浮窗的原生容器与前台通知：把独立 Flutter 引擎挂到系统悬浮层，
-//       管理迷你播放器/桌面歌词两种窗口尺寸、顶部拖动、权限撤回与关闭清理。
+//       管理各悬浮样式的窗口尺寸、接收 Dart 拖动位移移动窗口、权限撤回与关闭清理。
 // 入口：MusicHost 的显示/隐藏请求、系统 Service 生命周期、通知栏关闭按钮。
-// 取舍：悬浮窗是独立 Flutter 引擎，不依赖主界面存活；关闭悬浮窗只销毁这个
-//       引擎与前台服务，MusicPlaybackService 继续在后台播放。窗口顶部 26dp
-//       透明条只负责拖动，其余触摸完整交给 Flutter 界面里的按钮。
+// 取舍：悬浮窗是独立 Flutter 引擎，不依赖主界面存活；关闭悬浮窗只销毁这个引擎与前台服务，
+//       MusicPlaybackService 继续在后台播放。不再在 FlutterView 上覆盖原生拖动 View，
+//       所有触摸按界面控件真实区域分配：按钮走 Flutter onPressed，把手/文字走 Dart onPanUpdate -> moveBy。
 // ─────────────────────────────────────────────────────────────
 package com.love.mingyp
 
@@ -23,7 +23,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -45,18 +44,32 @@ class MusicOverlayService : Service() {
         private const val NOTIFICATION_ID = 920020
         private const val CHANNEL_ID = "music_overlay_service"
         private const val TAG = "MingYpMusicOverlay"
-        // 与 Dart 悬浮入口请求的尺寸保持一致：样式决定窗口逻辑像素大小。
-        private const val MINI_WIDTH_DP = 270
-        private const val MINI_HEIGHT_DP = 170
+        // 与 Dart 悬浮入口 _resizeForStyle 请求的逻辑像素尺寸保持一致：样式决定窗口逻辑像素大小。
+        private const val MINI_WIDTH_DP = 280
+        private const val MINI_HEIGHT_DP = 172
         private const val LYRICS_WIDTH_DP = 330
-        private const val LYRICS_HEIGHT_DP = 210
-        private const val LYRICS_HEIGHT_ONE_LINE_DP = 190
-        private const val TRANSPARENT_WIDTH_DP = 360
-        private const val TRANSPARENT_HEIGHT_DP = 104
-        private const val TRANSPARENT_HEIGHT_ONE_LINE_DP = 72
-        private const val STATUS_BAR_HEIGHT_DP = 36
-        // 顶部拖动条高度与 Flutter 界面顶部把手区域一致。
-        private const val DRAG_STRIP_DP = 26
+        private const val LYRICS_HEIGHT_DP = 216
+        private const val LYRICS_HEIGHT_ONE_LINE_DP = 196
+        private const val TRANSPARENT_WIDTH_DP = 350
+        private const val TRANSPARENT_HEIGHT_DP = 80
+        private const val TRANSPARENT_HEIGHT_ONE_LINE_DP = 52
+        private const val STATUS_BAR_WIDTH_DP = 340
+        private const val STATUS_BAR_HEIGHT_DP = 40
+        private const val PILL_WIDTH_DP = 340
+        private const val PILL_HEIGHT_DP = 72
+        private const val GLASS_WIDTH_DP = 340
+        private const val GLASS_HEIGHT_DP = 194
+        private const val GLASS_HEIGHT_ONE_LINE_DP = 176
+        private const val MINIMAL_WIDTH_DP = 340
+        private const val MINIMAL_HEIGHT_DP = 130
+        private const val MINIMAL_HEIGHT_ONE_LINE_DP = 96
+        private const val VINYL_WIDTH_DP = 336
+        private const val VINYL_HEIGHT_DP = 176
+
+        // 原生认可的全部八种样式标识；集中维护供切换与挂载共用。
+        private val KNOWN_STYLES = setOf(
+            "mini", "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
+        )
     }
 
     // 所有 WindowManager 与通道操作都在主线程执行，关闭流程只允许完成一次。
@@ -189,13 +202,7 @@ class MusicOverlayService : Service() {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 ),
             )
-            // 顶部透明条负责拖动窗口，避免整块 FlutterView 抢走按钮点击。
-            val dragStrip = View(this)
-            container.addView(
-                dragStrip,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(DRAG_STRIP_DP)),
-            )
-            installDrag(dragStrip)
+            // 不再在 FlutterView 上方覆盖原生拖动 View，所有触摸直接交给对应区域的 Flutter 组件。
 
             // Android 8 起使用应用悬浮窗类型，旧系统退回电话悬浮层类型。
             val layout = WindowManager.LayoutParams(
@@ -209,19 +216,7 @@ class MusicOverlayService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.LEFT
-                // 状态栏歌词允许画到屏幕顶部刘海区域，Android 9+ 放开短边刘海限制。
-                if (currentStyle == "statusBar" && Build.VERSION.SDK_INT >= 28) {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                // 状态栏歌词贴屏幕顶边居中；其它样式默认停在右上角，方便立刻看到并拖动。
-                if (currentStyle == "statusBar") {
-                    x = (resources.displayMetrics.widthPixels - width) / 2
-                    y = 0
-                } else {
-                    x = resources.displayMetrics.widthPixels - width - dp(12)
-                    y = dp(84)
-                }
+                applyInitialPosition(this, currentStyle)
             }
             parameters = layout
             clampToScreen(layout)
@@ -268,48 +263,79 @@ class MusicOverlayService : Service() {
         // 服务已销毁时迟到的样式更新不处理。
         if (destroyed) return
         val previousStyle = currentStyle
-        // 只接受已知样式值，其它值回落迷你播放器，避免窗口按异常布局渲染。
-        currentStyle = when (style) {
-            "lyrics" -> "lyrics"
-            "transparent" -> "transparent"
-            "statusBar" -> "statusBar"
-            else -> "mini"
-        }
+        // 只接受八种已知样式值，其它值回落迷你播放器，避免窗口按异常布局渲染。
+        currentStyle = if (style in KNOWN_STYLES) style else "mini"
         // 行数只接受 1 或 2；其它输入统一按双行处理。
         currentLines = if (lines == 1) 1 else 2
-        // 从其它样式切到状态栏歌词时清掉旧位置，重新贴屏幕顶边居中。
-        if (currentStyle == "statusBar" && previousStyle != "statusBar") {
+        // 仅在真正从别的样式切入状态栏/透明歌词时给一个合适的默认落点；
+        // 之后切行数、重排或重新显示都保留用户亲手拖到的位置，不再强制拉回顶部。
+        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent")) {
             parameters?.let { layout ->
-                layout.x = (resources.displayMetrics.widthPixels - dp(styleWidthDp())) / 2
-                layout.y = 0
+                applyInitialPosition(layout, currentStyle)
             }
         }
         applyStyleSize()
     }
 
-    /** 按当前样式计算窗口逻辑像素宽；桌面歌词 330、透明/状态栏歌词 360、迷你 270。 */
+    /** 按当前样式计算窗口逻辑像素宽，与 Dart _resizeForStyle 保持一致。 */
     private fun styleWidthDp(): Int = when (currentStyle) {
-        // 桌面歌词使用固定较窄宽度，保持卡片形态。
         "lyrics" -> LYRICS_WIDTH_DP
-        // 透明歌词与状态栏歌词需要横向显示一整句歌词，使用更宽窗口。
-        "transparent", "statusBar" -> TRANSPARENT_WIDTH_DP
-        // 迷你播放器使用固定宽度。
+        "transparent" -> TRANSPARENT_WIDTH_DP
+        "statusBar" -> STATUS_BAR_WIDTH_DP
+        "pill" -> PILL_WIDTH_DP
+        "glass" -> GLASS_WIDTH_DP
+        "minimal" -> MINIMAL_WIDTH_DP
+        "vinyl" -> VINYL_WIDTH_DP
+        // 迷你播放器及其余默认情况使用固定宽度。
         else -> MINI_WIDTH_DP
     }
 
-    /** 按当前样式与歌词行数计算窗口逻辑像素高；状态栏歌词固定单行小窗口。 */
+    /** 按当前样式与歌词行数计算窗口逻辑像素高，与 Dart _resizeForStyle 保持一致。 */
     private fun styleHeightDp(): Int = when (currentStyle) {
-        // 桌面歌词双行保留当前句与下一句空间，单行时收紧下部空白。
         "lyrics" -> if (currentLines == 1) LYRICS_HEIGHT_ONE_LINE_DP else LYRICS_HEIGHT_DP
-        // 透明歌词没有背景卡片与控制区，按单/双行只留每句文字所需高度。
         "transparent" -> if (currentLines == 1) TRANSPARENT_HEIGHT_ONE_LINE_DP else TRANSPARENT_HEIGHT_DP
-        // 状态栏歌词固定贴顶显示单行，窗口只容纳一行文字。
         "statusBar" -> STATUS_BAR_HEIGHT_DP
+        "pill" -> PILL_HEIGHT_DP
+        "glass" -> if (currentLines == 1) GLASS_HEIGHT_ONE_LINE_DP else GLASS_HEIGHT_DP
+        "minimal" -> if (currentLines == 1) MINIMAL_HEIGHT_ONE_LINE_DP else MINIMAL_HEIGHT_DP
+        "vinyl" -> VINYL_HEIGHT_DP
         // 迷你播放器使用固定高度，不受歌词行数设置影响。
         else -> MINI_HEIGHT_DP
     }
 
-    /** 把窗口宽高改为当前样式，并在屏幕内重新钳制位置。 */
+    /** 计算状态栏与刘海下方的安全顶边像素，确保歌词不会被系统状态栏遮挡或吞掉触摸。 */
+    private fun statusBarBottomPx(): Int {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val insets = manager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout(),
+            )
+            return insets.top.coerceAtLeast(0)
+        }
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
+
+    /** 给指定样式设置默认落点：状态栏/透明歌词在状态栏下方水平居中，其它卡片在右上角下方。 */
+    private fun applyInitialPosition(layout: WindowManager.LayoutParams, style: String) {
+        val screenW = resources.displayMetrics.widthPixels
+        val targetW = dp(styleWidthDp())
+        when (style) {
+            "statusBar" -> {
+                layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
+                layout.y = statusBarBottomPx() + dp(8)
+            }
+            "transparent" -> {
+                layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
+                layout.y = statusBarBottomPx() + dp(36)
+            }
+            else -> {
+                layout.x = (screenW - targetW - dp(12)).coerceAtLeast(0)
+                layout.y = dp(84)
+            }
+        }
+    }
+
+    /** 把窗口宽高改为当前样式，并在屏幕内重新钳制位置（不改变用户已拖好的位置）。 */
     private fun applyStyleSize() {
         // 窗口尚未挂载时没有布局可改；挂载时使用的就是最新样式尺寸。
         if (isStopping || destroyed) return
@@ -317,11 +343,6 @@ class MusicOverlayService : Service() {
         val container = window ?: return
         layout.width = dp(styleWidthDp())
         layout.height = dp(styleHeightDp())
-        // 旋屏后状态栏歌词仍贴顶居中；其它样式保留用户原位置，只按屏幕边界钳制。
-        if (currentStyle == "statusBar") {
-            layout.x = (resources.displayMetrics.widthPixels - layout.width) / 2
-            layout.y = 0
-        }
         clampToScreen(layout)
         // 窗口仍在显示时刷新布局参数，失败只记日志不打断播放。
         try {
@@ -448,47 +469,25 @@ class MusicOverlayService : Service() {
         }
     }
 
-    /** 安装顶部拖动条触摸监听：只拖动窗口位置，不改变宽高。 */
-    private fun installDrag(strip: View) {
-        var downX = 0f
-        var downY = 0f
-        var originalX = 0
-        var originalY = 0
-        // 顶部透明条消费触摸并按位移改窗口坐标，消费事件避免落到 Flutter 按钮。
-        strip.setOnTouchListener { _, event ->
-            val layout = parameters ?: return@setOnTouchListener false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // 记录按下时的指针和窗口原点，移动时按差值平移。
-                    downX = event.rawX
-                    downY = event.rawY
-                    originalX = layout.x
-                    originalY = layout.y
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    // 每次移动按相对按下点的总位移更新位置，并限制在可用屏幕内。
-                    layout.x = originalX + (event.rawX - downX).toInt()
-                    layout.y = originalY + (event.rawY - downY).toInt()
-                    clampToScreen(layout)
-                    try {
-                        // 窗口可能刚好被系统移除，空安全调用后失败由 catch 收尾。
-                        window?.let { manager.updateViewLayout(it, layout) }
-                    } catch (error: RuntimeException) {
-                        // 拖动中更新位置失败时按悬浮服务失败处理，避免窗口与参数脱节。
-                        fail("移动音乐悬浮窗失败：${error.message}")
-                    }
-                    true
-                }
-                // 抬起和取消都结束拖动，不额外移动窗口。
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
-                // 其它触摸事件不消费，交还系统处理。
-                else -> false
-            }
+    /** 按悬浮 Dart 发来的逻辑像素相对位移移动窗口位置；窗口已关闭或更新失败只忽略不打断服务。 */
+    fun moveWindowBy(dxLogical: Double, dyLogical: Double) {
+        if (isStopping || destroyed) return
+        val layout = parameters ?: return
+        val container = window ?: return
+        val density = resources.displayMetrics.density
+        layout.x += (dxLogical * density).roundToInt()
+        layout.y += (dyLogical * density).roundToInt()
+        clampToScreen(layout)
+        try {
+            // 窗口仍附着时才刷新坐标，避免在关闭途中抛 WindowManager 异常。
+            if (container.isAttachedToWindow) manager.updateViewLayout(container, layout)
+        } catch (error: RuntimeException) {
+            // 拖动中窗口短暂重排失败只记日志，下一次位移事件会继续修正位置。
+            Log.w(TAG, "移动悬浮窗位置跳过本次更新", error)
         }
     }
 
-    /** 把窗口限制在当前屏幕可用区域内；状态栏歌词例外，允许贴住屏幕顶边覆盖状态栏区域。 */
+    /** 把窗口限制在屏幕系统栏与刘海安全区以内（所有样式都不许钻进系统状态栏被系统吞触摸）。 */
     private fun clampToScreen(layout: WindowManager.LayoutParams) {
         val metrics = resources.displayMetrics
         var width = metrics.widthPixels
@@ -498,7 +497,7 @@ class MusicOverlayService : Service() {
         var right = 0
         var bottom = 0
         if (Build.VERSION.SDK_INT >= 30) {
-            // Android 11 起用 WindowMetrics 获取真实可用边界，避免贴边被系统栏遮挡。
+            // Android 11 起用 WindowMetrics 获取真实可用边界与系统栏/刘海安全边界。
             val bounds = manager.currentWindowMetrics
             width = bounds.bounds.width()
             height = bounds.bounds.height()
@@ -509,18 +508,17 @@ class MusicOverlayService : Service() {
             top = insets.top
             right = insets.right
             bottom = insets.bottom
+        } else {
+            // Android 10 及以下用资源状态栏高度兜底 top 边界，防止状态栏歌词被压进状态栏。
+            top = statusBarBottomPx()
         }
-        // 状态栏歌词必须贴住屏幕顶边并允许覆盖状态栏区域；其它样式继续避开系统栏与刘海。
-        val edgeLeft = if (currentStyle == "statusBar") 0 else left
-        val edgeTop = if (currentStyle == "statusBar") 0 else top
-        val edgeRight = if (currentStyle == "statusBar") 0 else right
-        val availableWidth = (width - edgeLeft - edgeRight).coerceAtLeast(1)
-        val availableHeight = (height - edgeTop - bottom).coerceAtLeast(1)
+        val availableWidth = (width - left - right).coerceAtLeast(1)
+        val availableHeight = (height - top - bottom).coerceAtLeast(1)
         // 小屏幕放不下完整宽度时缩小到可用区域，保证窗口始终可见。
         layout.width = layout.width.coerceIn(1, availableWidth)
         layout.height = layout.height.coerceIn(1, availableHeight)
-        layout.x = layout.x.coerceIn(edgeLeft, (width - edgeRight - layout.width).coerceAtLeast(edgeLeft))
-        layout.y = layout.y.coerceIn(edgeTop, (height - bottom - layout.height).coerceAtLeast(edgeTop))
+        layout.x = layout.x.coerceIn(left, (width - right - layout.width).coerceAtLeast(left))
+        layout.y = layout.y.coerceIn(top, (height - bottom - layout.height).coerceAtLeast(top))
     }
 
     /** dp 转物理像素；使用四舍五入避免小尺寸被截断。 */

@@ -254,11 +254,23 @@ enum MusicOverlayStyle {
   /// 桌面歌词：以当前歌词行为主，附上一行下一句，适合跟唱或看词。
   lyrics,
 
-  /// 透明歌词：无背景卡片，只显示歌词文字，可切换单行或双行。
+  /// 透明歌词：无背景卡片，只显示带描边阴影的歌词文字，按住文字即可自由拖动。
   transparent,
 
-  /// 状态栏歌词：贴在屏幕顶部状态栏位置的单行透明歌词条。
-  statusBar;
+  /// 状态栏歌词：位于系统状态栏正下方居中的单行半透明胶囊，可拖动到任意位置。
+  statusBar,
+
+  /// 极光胶囊：紫蓝渐变细长胶囊，上小行歌名歌手、下大当前歌词，右侧迷你播放键。
+  pill,
+
+  /// 流光玻璃：青蓝紫玻璃感渐变圆角卡，封面、双行歌词、播放键与细进度线。
+  glass,
+
+  /// 杂志大字：无硬边框柔光底衬的大号粗体歌词，左对齐排版配播放小圆钮。
+  minimal,
+
+  /// 黑胶唱片：播放时左侧黑胶缓缓旋转（内嵌封面），右侧歌词与切歌控制。
+  vinyl;
 
   /// 稳定标识，写入本地设置并传给原生悬浮服务。
   String get id => name;
@@ -271,34 +283,61 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.lyrics => '桌面歌词',
     // 透明歌词无背景，并可在单行与双行之间切换。
     MusicOverlayStyle.transparent => '透明歌词',
-    // 状态栏歌词固定在屏幕顶部状态栏位置，仅单行显示。
+    // 状态栏歌词位于状态栏正下方，单行胶囊形态。
     MusicOverlayStyle.statusBar => '状态栏歌词',
+    // 极光紫蓝渐变胶囊样式。
+    MusicOverlayStyle.pill => '极光胶囊',
+    // 玻璃感渐变卡片样式。
+    MusicOverlayStyle.glass => '流光玻璃',
+    // 无框大号粗体文字样式。
+    MusicOverlayStyle.minimal => '杂志大字',
+    // 旋转黑胶封面卡片样式。
+    MusicOverlayStyle.vinyl => '黑胶唱片',
   };
 
   /// 一句话说明，帮助用户在切换前知道会看到什么。
   String get description => switch (this) {
     // 说明迷你播放器的内容与拖动方式。
-    MusicOverlayStyle.mini => '封面、歌名与播放控制，可拖动',
+    MusicOverlayStyle.mini => '封面、歌名与播放控制卡片，按住顶部把手拖动',
     // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
-    MusicOverlayStyle.lyrics => '显示当前歌词，可在歌曲菜单导入 .lrc/.txt/.qrc',
-    // 说明透明歌词与行数切换能力。
-    MusicOverlayStyle.transparent => '无背景只显示歌词文字，可切换单行或双行',
-    // 说明状态栏歌词的位置与固定单行形态。
-    MusicOverlayStyle.statusBar => '位于屏幕顶部状态栏位置的单行透明歌词条',
+    MusicOverlayStyle.lyrics => '歌词卡片（当前句+下一句）与播放控制，按住顶部把手拖动',
+    // 说明透明歌词无背景、按住文字直接移动。
+    MusicOverlayStyle.transparent => '纯白描边文字无卡片，按住歌词文字任意位置即可拖动，支持单行/双行',
+    // 说明状态栏歌词默认位置与自由拖动。
+    MusicOverlayStyle.statusBar => '单行半透明小胶囊，默认在状态栏正下方居中，按住胶囊可拖到屏幕任意位置',
+    // 极光胶囊固定单行外观与可拖区域。
+    MusicOverlayStyle.pill => '紫蓝极光圆角胶囊：歌名+大字歌词+播放键，按住左侧手柄或歌词文字拖动',
+    // 流光玻璃卡片外观与拖动方式。
+    MusicOverlayStyle.glass => '青蓝紫渐变玻璃感圆角卡，封面+歌词+控制键，支持单行/双行，顶部把手可拖',
+    // 杂志大字风格外观与拖动方式。
+    MusicOverlayStyle.minimal => '柔光底衬无硬边框的大号粗体歌词与歌名，按住歌词文字可拖，支持单行/双行',
+    // 黑胶唱片风格特点。
+    MusicOverlayStyle.vinyl => '左侧黑胶随播放旋转（内嵌封面），右侧歌词与切歌按钮，顶部把手可拖',
   };
 
-  /// 是否可切换歌词显示行数；只有桌面歌词与透明歌词支持，迷你播放器和状态栏歌词不适用。
+  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃与杂志大字支持。
   bool get supportsLineToggle =>
-      this == MusicOverlayStyle.lyrics || this == MusicOverlayStyle.transparent;
+      this == MusicOverlayStyle.lyrics ||
+      this == MusicOverlayStyle.transparent ||
+      this == MusicOverlayStyle.glass ||
+      this == MusicOverlayStyle.minimal;
 
   /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。
   static MusicOverlayStyle fromId(String? id) => switch (id) {
-    // 只有明确传入 lyrics 才启用桌面歌词。
+    // 明确传入 lyrics 时启用桌面歌词。
     'lyrics' => MusicOverlayStyle.lyrics,
     // 明确传入 transparent 时启用无背景的透明歌词。
     'transparent' => MusicOverlayStyle.transparent,
-    // 明确传入 statusBar 时启用屏幕顶部状态栏歌词。
+    // 明确传入 statusBar 时启用状态栏下方单行胶囊歌词。
     'statusBar' => MusicOverlayStyle.statusBar,
+    // 明确传入 pill 时启用极光胶囊。
+    'pill' => MusicOverlayStyle.pill,
+    // 明确传入 glass 时启用流光玻璃。
+    'glass' => MusicOverlayStyle.glass,
+    // 明确传入 minimal 时启用杂志大字。
+    'minimal' => MusicOverlayStyle.minimal,
+    // 明确传入 vinyl 时启用黑胶唱片。
+    'vinyl' => MusicOverlayStyle.vinyl,
     // 缺失或未知值统一回到迷你播放器。
     _ => MusicOverlayStyle.mini,
   };

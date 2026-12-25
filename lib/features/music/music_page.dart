@@ -48,8 +48,16 @@ IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
   MusicOverlayStyle.lyrics => Icons.lyrics_outlined,
   // 透明歌词只显示文字，用标题图标强调纯文字形态。
   MusicOverlayStyle.transparent => Icons.text_fields,
-  // 状态栏歌词贴屏幕顶部显示，用置顶图标表达位置。
+  // 状态栏歌词位于状态栏下方，用置顶图标表达位置。
   MusicOverlayStyle.statusBar => Icons.vertical_align_top,
+  // 极光胶囊用闪电图标突出鲜明活力。
+  MusicOverlayStyle.pill => Icons.bolt,
+  // 流光玻璃用星芒图标强调质感。
+  MusicOverlayStyle.glass => Icons.auto_awesome,
+  // 杂志大字用字号图标表达大字排版。
+  MusicOverlayStyle.minimal => Icons.format_size,
+  // 黑胶唱片用唱片图标对应黑胶外观。
+  MusicOverlayStyle.vinyl => Icons.album,
 };
 // #endregion
 
@@ -1414,7 +1422,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '选择悬浮窗样式；样式可随时切换，显示后可拖动顶部把手移动。',
+              '共 8 种样式，显示后可随时切换；卡片类拖顶部把手，纯文字/胶囊类按住文字或胶囊直接拖动。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -1494,7 +1502,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；歌词请先在歌曲菜单导入 .lrc / .txt / .qrc。单行/双行只作用于桌面歌词与透明歌词，状态栏歌词固定单行并贴在屏幕顶部。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取（本地导入的歌也可在菜单手动导入 .lrc/.txt/.qrc）。单行/双行作用于桌面歌词、透明歌词、流光玻璃和杂志大字；状态栏歌词固定单行、默认在状态栏正下方且可自由拖动，不会被重置位置。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
