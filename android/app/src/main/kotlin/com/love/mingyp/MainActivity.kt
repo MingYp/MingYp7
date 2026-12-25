@@ -42,6 +42,8 @@ class MainActivity : FlutterActivity() {
     private var ebookSpeechUiChannel: MethodChannel? = null
     // 系统分享接收通道：其他应用分享纯文本后转交 Dart 新建笔记。
     private var shareUiChannel: MethodChannel? = null
+    // 局域网权限申请回调：等待 Android 17 本地网络权限弹窗结果时暂存一次，回调后清空。
+    private var lanPermissionResult: MethodChannel.Result? = null
     // 冷启动时缓存分享内容（文字或图片临时副本路径），等 Dart 主动调用 consumeSharedText 领取。
     private var pendingShare: Map<String, Any?>? = null
     // 桌面小组件通道：写快照与回传点击动作都走这里，卸载时一起注销。
@@ -142,6 +144,18 @@ class MainActivity : FlutterActivity() {
             if (location == null) result.error("location_unavailable", "暂时无法获取位置", null)
             else result.success(mapOf("name" to "当前位置", "latitude" to location.latitude, "longitude" to location.longitude, "region" to ""))
         }
+        // 局域网房间：Android 17（API 37）本地网络权限（ACCESS_LOCAL_NETWORK）运行时检查与申请。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.love.mingyp/lan_network").setMethodCallHandler { call, result ->
+            if (call.method != "ensurePermission") { result.notImplemented(); return@setMethodCallHandler }
+            val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+            if (android.os.Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+                result.success(true)
+                return@setMethodCallHandler
+            }
+            lanPermissionResult?.success(false)
+            lanPermissionResult = result
+            ActivityCompat.requestPermissions(this, arrayOf(permission), 7319)
+        }
         // 阅读屏幕常亮：只改当前窗口的 FLAG_KEEP_SCREEN_ON，不申请权限、不改系统设置。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.love.mingyp/keep_awake")
             .setMethodCallHandler { call: MethodCall, result ->
@@ -169,7 +183,18 @@ class MainActivity : FlutterActivity() {
         ebookSpeechUiChannel = null
         shareUiChannel?.setMethodCallHandler(null)
         shareUiChannel = null
+        lanPermissionResult?.success(false)
+        lanPermissionResult = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 7319) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            lanPermissionResult?.success(granted)
+            lanPermissionResult = null
+        }
     }
 
     // ---------------- 打开计时器与前台资格 ----------------

@@ -4,7 +4,7 @@ name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
 # 版本名沿用 0.3.0；构建 126 新增「休闲」工具（内置小游戏与本地 HTML 游戏复用上网链路）。
-version: 0.3.0+126
+version: 0.3.0+132
 
 environment:
   sdk: ^3.13.3

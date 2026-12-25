@@ -414,20 +414,71 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
                 ),
                 const SizedBox(height: 6),
                 SelectableText('地址：$address'),
-                if (isHost && _manager.candidateIps.length > 1) ...<Widget>[
+                if (isHost) ...<Widget>[
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: _manager.candidateIps.map((String ip) {
-                      final bool selected = address.startsWith('$ip:');
-                      return ChoiceChip(
-                        label: Text(ip),
-                        selected: selected,
-                        onSelected: (_) => _manager.switchHostAddressIp(ip),
-                      );
-                    }).toList(),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '朋友连同一个 Wi-Fi 或你的热点后，填上方地址加入（Android 17+ 弹出「本地网络」权限时请点允许）。',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await _manager.refreshHostNetworks();
+                          if (mounted) setState(() {});
+                        },
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('刷新网卡', style: TextStyle(fontSize: 12)),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                      ),
+                    ],
                   ),
+                  if (_manager.candidateOptions.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _manager.candidateOptions.map((
+                        LanAddressOption option,
+                      ) {
+                        final bool selected = address.startsWith(
+                          '${option.ip}:',
+                        );
+                        return ChoiceChip(
+                          label: Text(
+                            '${option.label} ${option.ip}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          selected: selected,
+                          onSelected: (_) =>
+                              _manager.switchHostAddressIp(option.ip),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                  if (_manager.candidateOptions.isNotEmpty &&
+                      _manager.candidateOptions.every(
+                        (LanAddressOption o) => o.isLanFallback,
+                      )) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Text(
+                      '未识别到热点/Wi-Fi 网卡，上面是移动网络地址，直连大概率不通。请确认热点已打开后点「刷新网卡」。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 12),
                 Wrap(

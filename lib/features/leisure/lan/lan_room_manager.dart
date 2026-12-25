@@ -13,12 +13,30 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/services.dart';
+
+String _briefError(Object error) => error.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+
+/// Android 17 本地网络权限申请通道（对应 MainActivity 的 com.love.mingyp/lan_network）。
+const MethodChannel _lanPermissionChannel = MethodChannel('com.love.mingyp/lan_network');
+
+/// 建房或加入前确保本地网络权限已授予；非 Android 或 Android 16 及更早系统直接放行。
+Future<bool> ensureLanPermission() async {
+  if (!Platform.isAndroid) return true;
+  try {
+    return await _lanPermissionChannel.invokeMethod<bool>('ensurePermission') ?? false;
+  } on MissingPluginException {
+    return true;
+  }
+}
+
 /// 局域网房间默认端口与协议常量。
 class LanRoomProtocol {
   LanRoomProtocol._();
 
-  /// 默认首选监听端口，被占用时自动换系统分配的空闲端口。
-  static const int defaultPort = 38888;
+  /// 默认首选监听端口（用户选定 7521）。被占用时按备用候选列表依次尝试，最后退回系统随机空闲端口；
+  /// 若建房因端口占用换到了非默认端口，房主面板地址与邀请文本都会带真实端口，以面板为准。
+  static const int defaultPort = 7521;
 
   /// 房间码与地址查询参数名，邀请链接形如 mingyplan://join?addr=IP%3Aport&code=1234。
   static const String inviteScheme = 'mingyplan://join';
@@ -94,6 +112,53 @@ class _HostClientConn {
 }
 
 /// 全局单例房间管理器：同一台设备同一时刻只处于一个局域网房间。
+/// 面板展示用的一个候选局域网地址及其来源标签（如「热点」「Wi-Fi」「有线」）。
+class LanAddressOption {
+  const LanAddressOption({
+    required this.ip,
+    required this.label,
+    required this.isLanFallback,
+  });
+
+  final String ip;
+  final String label;
+
+  /// true 表示未能识别到标准热点/Wi-Fi 网卡、仅保底列出该地址，直连成功率低。
+  final bool isLanFallback;
+}
+
+class _RawLanIp {
+  _RawLanIp({required this.ip, required this.iface});
+
+  final String ip;
+  final String iface;
+  String label = '其它';
+  int score = 4;
+  bool fallback = false;
+
+  /// 根据 Android 常见网卡命名规则分类并排序权重。
+  void classify() {
+    // Android 热点 AP 网卡名常见为 ap0/ap1、swlan0、wlan1 等（ap0 在热点关闭后无 IPv4 地址）。
+    if (RegExp(r'^ap\d').hasMatch(iface) ||
+        iface.contains('softap') ||
+        iface.contains('swlan') ||
+        iface.contains('tether') ||
+        RegExp(r'^wlan[1-9]').hasMatch(iface)) {
+      label = '热点';
+      score = 0;
+    } else if (iface.startsWith('wlan') || iface.startsWith('wifi')) {
+      label = 'Wi-Fi';
+      score = 1;
+    } else if (iface.startsWith('eth')) {
+      label = '有线';
+      score = 3;
+    } else {
+      label = '其它';
+      score = 4;
+    }
+  }
+}
+
 class LanRoomManager {
   LanRoomManager._();
 
@@ -119,6 +184,7 @@ class LanRoomManager {
   int _boundPort = LanRoomProtocol.defaultPort;
   List<_LanMember> _members = <_LanMember>[];
   final List<String> _candidateIps = <String>[];
+  final List<LanAddressOption> _candidateOptions = <LanAddressOption>[];
 
   // 房主侧网络资源。
   HttpServer? _httpServer;
@@ -143,6 +209,10 @@ class LanRoomManager {
 
   /// 最近一次建房或取到的本机局域网 IPv4 候选（面板多网卡切换地址用）。
   List<String> get candidateIps => List<String>.unmodifiable(_candidateIps);
+
+  /// 带「热点 / Wi-Fi / 有线」中文标签的候选地址列表（顺序与 candidateIps 一致）。
+  List<LanAddressOption> get candidateOptions =>
+      List<LanAddressOption>.unmodifiable(_candidateOptions);
 
   /// 本机当前是否房主。
   bool get isHost => _isHost;
@@ -195,17 +265,29 @@ class LanRoomManager {
     if (_inRoom || _connecting) {
       throw StateError('当前已在房间中，请先离开当前房间');
     }
+    if (!await ensureLanPermission()) {
+      _connecting = false;
+      _error = '需要「本地网络」权限才能开启局域网房间，请在系统弹窗点允许（或在系统设置 → 应用 → 权限里开启）';
+      _emitState();
+      throw StateError(_error!);
+    }
     _connecting = true;
     _error = null;
     _emitState();
     try {
-      HttpServer server;
-      try {
-        server = await HttpServer.bind(InternetAddress.anyIPv4, LanRoomProtocol.defaultPort);
-      } on SocketException {
-        // 默认端口被其它应用占用时退回随机空闲端口，保证建房可用。
-        server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      HttpServer? boundServer;
+      // 按优先级依次尝试候选端口：默认端口被占用时先换备用端口，再退回系统随机端口。
+      final List<int> portCandidates = <int>[LanRoomProtocol.defaultPort, 7752, 11985, 0];
+      for (int i = 0; i < portCandidates.length; i++) {
+        try {
+          boundServer = await HttpServer.bind(InternetAddress.anyIPv4, portCandidates[i]);
+          break;
+        } on SocketException {
+          // 当前端口被其它应用占用时继续尝试下一个候选，最后一个 0 由系统分配空闲端口。
+          if (i == portCandidates.length - 1) rethrow;
+        }
       }
+      final HttpServer server = boundServer!;
       await _collectLocalIps();
       final int port = server.port;
       final String preferredIp = _candidateIps.isNotEmpty
@@ -234,6 +316,7 @@ class LanRoomManager {
       _sendWindows.clear();
       _clients.clear();
 
+      // 仅在获得本地网络权限后再启动监听（已在 createRoom 入口校验权限）。
       server.listen(_handleHostHttpRequest, onError: (_) {});
       _connecting = false;
       _emitState();
@@ -247,32 +330,87 @@ class LanRoomManager {
     }
   }
 
-  /// 收集本机非回环 IPv4，优先 192.168.*（家用 Wi-Fi），再其它内网地址。
+  /// 收集本机候选局域网 IPv4：剔除 4G/5G 移动数据网卡（rmnet/ccmni/pdp/wwan）与 VPN 网卡，
+  /// 按「热点 AP → Wi-Fi → 有线 → 其它」排序；同优先级优先 192.168.* 私有地址。
   Future<void> _collectLocalIps() async {
     _candidateIps.clear();
+    _candidateOptions.clear();
+    final List<_RawLanIp> raw = <_RawLanIp>[];
+    final Set<String> seen = <String>{};
     try {
       final List<NetworkInterface> interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLinkLocal: false,
       );
-      final List<String> wifi = <String>[];
-      final List<String> other = <String>[];
+      bool isMobileOrVpn(String name) =>
+          name.startsWith('rmnet') ||
+          name.startsWith('ccmni') ||
+          name.startsWith('pdp') ||
+          name.startsWith('wwan') ||
+          name.startsWith('tun') ||
+          name.startsWith('ppp') ||
+          name.startsWith('wg');
       for (final NetworkInterface ni in interfaces) {
+        final String iface = ni.name.toLowerCase();
+        if (isMobileOrVpn(iface)) continue;
         for (final InternetAddress addr in ni.addresses) {
-          if (addr.isLoopback) continue;
           final String ip = addr.address;
-          if (ip.startsWith('169.254.')) continue;
-          if (ip.startsWith('192.168.')) {
-            wifi.add(ip);
-          } else {
-            other.add(ip);
+          if (addr.isLoopback || ip.startsWith('169.254.')) continue;
+          if (seen.add(ip)) raw.add(_RawLanIp(ip: ip, iface: iface));
+        }
+      }
+      // 保底分支：只有移动数据/VPN 网卡时才把它们列出来，并打上低优先级标记供手动选择。
+      if (raw.isEmpty) {
+        for (final NetworkInterface ni in interfaces) {
+          final String iface = ni.name.toLowerCase();
+          for (final InternetAddress addr in ni.addresses) {
+            final String ip = addr.address;
+            if (!addr.isLoopback && !ip.startsWith('169.254.') && seen.add(ip)) {
+              final _RawLanIp item = _RawLanIp(ip: ip, iface: iface);
+              item.fallback = true;
+              item.label = '移动网络?';
+              item.score = 9;
+              raw.add(item);
+            }
           }
         }
       }
-      _candidateIps.addAll(<String>{...wifi, ...other});
     } catch (_) {
-      // 网卡列表读取失败时回退 127.0.0.1 并在 address 中体现。
+      // 网卡列表读取失败时保持空列表，上层回退 127.0.0.1 并在面板提示。
     }
+    for (final _RawLanIp item in raw) {
+      if (!item.fallback) item.classify();
+    }
+    raw.sort((_RawLanIp a, _RawLanIp b) {
+      if (a.score != b.score) return a.score.compareTo(b.score);
+      final bool aHome = a.ip.startsWith('192.168.');
+      final bool bHome = b.ip.startsWith('192.168.');
+      if (aHome != bHome) return aHome ? -1 : 1;
+      return a.ip.compareTo(b.ip);
+    });
+    for (final _RawLanIp item in raw) {
+      _candidateIps.add(item.ip);
+      _candidateOptions.add(
+        LanAddressOption(
+          ip: item.ip,
+          label: item.label,
+          isLanFallback: item.fallback,
+        ),
+      );
+    }
+  }
+
+  /// 房主手动刷新本机网卡：先开热点再建房或中途开关热点时，不用解散房间也能更新邀请地址。
+  Future<void> refreshHostNetworks() async {
+    await _collectLocalIps();
+    if (_inRoom && _isHost) {
+      final String currentIp = (_address ?? '').split(':').first;
+      // 当前公布的 IP 已不在网卡列表中（例如网卡被关闭或换了热点）时，自动切到最优候选网卡。
+      if (_candidateIps.isNotEmpty && !_candidateIps.contains(currentIp)) {
+        switchHostAddressIp(_candidateIps.first);
+      }
+    }
+    _emitState();
   }
 
   /// 房主 HttpServer 请求处理：只升级 `/lan` 路径的 WebSocket，其余返回 404。
@@ -469,6 +607,9 @@ class LanRoomManager {
     final String payload = jsonEncode(<String, Object?>{
       't': 'roster',
       'players': _members.map((_LanMember m) => m.toWire()).toList(),
+      // 房主切换多网卡 IP 时同步地址与邀请文本，让已在房内成员的 address 也保持一致。
+      'address': _address,
+      'inviteText': _inviteText,
     });
     for (final _HostClientConn conn in _clients.values) {
       try {
@@ -497,6 +638,12 @@ class LanRoomManager {
     if (_inRoom || _connecting) {
       await leaveRoom();
     }
+    if (!await ensureLanPermission()) {
+      _connecting = false;
+      _error = '需要「本地网络」权限才能加入局域网房间，请在系统弹窗点允许（或在系统设置 → 应用 → 权限里开启）';
+      _emitState();
+      throw StateError(_error!);
+    }
     _connecting = true;
     _error = null;
     _clientConnectAddress = parsed.address!;
@@ -509,12 +656,12 @@ class LanRoomManager {
     _joinCompleter = completer;
     _joinTimeout = Timer(const Duration(seconds: 10), () {
       if (!completer.isCompleted) {
-        completer.completeError(StateError('加入超时：请检查与房主是否在同一 Wi-Fi，以及地址端口是否正确'));
+        completer.completeError(StateError('加入超时：已连上但未完成握手，或连不上 ws://${parsed.address}/lan'));
       }
       unawaited(_closeClientSocket());
       if (_connecting) {
         _connecting = false;
-        _error = '加入超时，请检查网络连接与房主地址';
+        _error = '加入超时（目标 ws://${parsed.address}/lan）：10 秒内未完成连接或握手';
         _emitState();
       }
     });
@@ -546,7 +693,9 @@ class LanRoomManager {
       _joinCompleter = null;
       _connecting = false;
       if (error is StateError && error.message == '加入已取消') rethrow;
-      final String text = '连接房主失败：请确认与房主在同一局域网，且地址和房间码正确';
+      String detail = _briefError(error);
+      if (detail.length > 140) detail = detail.substring(0, 140);
+      final String text = '连接失败（目标 ${parsed.address}）：$detail';
       _error = text;
       _emitState();
       await _closeClientSocket();
@@ -652,6 +801,10 @@ class LanRoomManager {
           break;
         case 'roster':
           _applyWirePlayers(msg['players'] as List<Object?>? ?? <Object?>[]);
+          if (msg['address'] is String) _address = msg['address'] as String;
+          if (msg['inviteText'] is String) {
+            _inviteText = msg['inviteText'] as String;
+          }
           _emitState();
           break;
         case 'kicked':
@@ -768,6 +921,7 @@ class LanRoomManager {
           await server.close(force: true);
         } catch (_) {}
       }
+
     } else {
       try {
         _clientSocket?.add(jsonEncode(<String, Object?>{'t': 'leave'}));

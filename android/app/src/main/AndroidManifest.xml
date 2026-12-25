@@ -3,6 +3,10 @@
          此处为 main（正式包）补上：此前正式包没有任何联网权限，编译能过但一打开网页就会失败，
          这种漏配只能靠运行验证发现（见 HANDOFF.md 技术结论 3）。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Android 17（API 37）新增的本地网络运行时权限：局域网房间内开 WebSocket 服务监听与
+         连接其它手机 IP 都需要它。未声明时系统默认 ACCESS_LOCAL_NETWORK=ignore，表现为外部连接超时且
+         服务端 HttpServer 收不到任何请求；仅在用户创建或加入局域网房间时申请。 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"/>
     <!-- 天气只在用户主动点按定位时读取粗略位置，手动选城不需要此权限。 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <!-- 保留计时器既有两种精确闹钟权限，新闹钟同样读取 AlarmManager 的真实授权；
