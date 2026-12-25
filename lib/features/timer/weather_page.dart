@@ -142,106 +142,15 @@ class _WeatherPageState extends State<WeatherPage>
 
   /// 弹出搜索对话框，用户点选候选城市后立即应用。
   Future<void> _chooseWeatherPlace() async {
-    final TextEditingController query = TextEditingController();
-    List<WeatherPlace> found = const <WeatherPlace>[];
-    String? error;
-    bool searching = false;
-    // showDialog 关闭后置为 true，阻止迟到响应再调用弹窗的 update。
-    bool dialogClosed = false;
-    // 弹窗内局部搜索：由「搜索」按钮与键盘提交共同触发，只更新弹窗内候选列表。
-    Future<void> doSearch(StateSetter update) async {
-      // 搜索中防重入，避免连续点击并发覆盖候选结果。
-      if (searching) return;
-      final String keyword = query.text.trim();
-      if (keyword.isEmpty) {
-        update(() => error = '请输入城市名称');
-        return;
-      }
-      update(() {
-        searching = true;
-        error = null;
-      });
-      try {
-        final List<WeatherPlace> result = await WeatherService.search(keyword);
-        if (dialogClosed) return;
-        update(() {
-          found = result;
-          error = result.isEmpty ? '没有匹配城市，换个关键词试试' : null;
-        });
-      } catch (_) {
-        if (!dialogClosed) update(() => error = '搜索失败，请检查网络后重试');
-      } finally {
-        if (!dialogClosed) update(() => searching = false);
-      }
-    }
-
+    // 输入控制器由弹窗自身 State 持有并在卸载时销毁，不在 showDialog future 完成时
+    // （退场动画与键盘收起动画尚未结束）提前销毁，避免 TextField 访问已销毁控制器。
     final WeatherPlace? selected = await showDialog<WeatherPlace>(
       context: context,
-      builder: (BuildContext dialogContext) => StatefulBuilder(
-        builder: (BuildContext context, StateSetter update) => AlertDialog(
-          title: const Text('选择天气城市'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  TextField(
-                    controller: query,
-                    textInputAction: TextInputAction.search,
-                    decoration: const InputDecoration(
-                      labelText: '城市名（如 北京、上海）',
-                    ),
-                    onSubmitted: (_) {
-                      if (!searching) unawaited(doSearch(update));
-                    },
-                  ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  if (searching)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 12),
-                      child: LinearProgressIndicator(minHeight: 2),
-                    ),
-                  for (final WeatherPlace place in found)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.location_city_outlined),
-                      title: Text(place.name),
-                      subtitle: place.region.isEmpty
-                          ? null
-                          : Text(place.region),
-                      onTap: () => Navigator.pop(dialogContext, place),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: searching ? null : () => unawaited(doSearch(update)),
-              child: const Text('搜索'),
-            ),
-          ],
-        ),
-      ),
+      builder: (BuildContext dialogContext) => const _CitySearchDialog(),
     );
-    dialogClosed = true;
-    query.dispose();
-    if (selected != null) await _applyPlace(selected);
+    // 用户已离开天气页或取消选择时不写偏好、不发请求。
+    if (!mounted || selected == null) return;
+    await _applyPlace(selected);
   }
 
   /// 用户主动点击定位按钮时调用原生通道读取设备坐标，拒绝授权则提示手动选城。
@@ -928,6 +837,116 @@ class _WeatherPageState extends State<WeatherPage>
             hour.time.day == date.day,
       )
       .toList(growable: false);
+}
+
+/// 城市搜索弹窗：自带输入控制器与搜索状态，生命周期完全跟随弹窗组件卸载。
+class _CitySearchDialog extends StatefulWidget {
+  /// 创建弹窗，无外部参数，结果通过 Navigator.pop 返回选中的城市。
+  const _CitySearchDialog();
+
+  /// 创建弹窗状态。
+  @override
+  State<_CitySearchDialog> createState() => _CitySearchDialogState();
+}
+
+class _CitySearchDialogState extends State<_CitySearchDialog> {
+  // 控制器作为 State 字段，保证 dispose 时 TextField 已经完成卸载清理。
+  final TextEditingController _query = TextEditingController();
+  List<WeatherPlace> _found = const <WeatherPlace>[];
+  String? _error;
+  bool _searching = false;
+
+  /// 在 State 自身销毁阶段释放控制器，替代此前在 showDialog 返回后立刻销毁的写法。
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  /// 调用城市搜索接口更新候选列表；搜索中防重入，离页后丢弃迟到响应。
+  Future<void> _search() async {
+    if (_searching || !mounted) return;
+    final String keyword = _query.text.trim();
+    if (keyword.isEmpty) {
+      setState(() => _error = '请输入城市名称');
+      return;
+    }
+    setState(() {
+      _searching = true;
+      _error = null;
+    });
+    try {
+      final List<WeatherPlace> result = await WeatherService.search(keyword);
+      if (!mounted) return;
+      setState(() {
+        _found = result;
+        _error = result.isEmpty ? '没有匹配城市，换个关键词试试' : null;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = '搜索失败，请检查网络后重试');
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('选择天气城市'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              TextField(
+                controller: _query,
+                textInputAction: TextInputAction.search,
+                decoration: const InputDecoration(labelText: '城市名（如 北京、上海）'),
+                onSubmitted: (_) {
+                  if (!_searching) unawaited(_search());
+                },
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              if (_searching)
+                const Padding(
+                  padding: EdgeInsets.only(top: 12),
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+              for (final WeatherPlace place in _found)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.location_city_outlined),
+                  title: Text(place.name),
+                  subtitle: place.region.isEmpty ? null : Text(place.region),
+                  onTap: () => Navigator.pop(context, place),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _searching ? null : () => unawaited(_search()),
+          child: const Text('搜索'),
+        ),
+      ],
+    );
+  }
 }
 
 /// 将 WMO 天气代码映射为直观的 Material 图标。

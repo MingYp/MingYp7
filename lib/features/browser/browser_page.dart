@@ -136,7 +136,7 @@ abstract class BrowserTabState extends State<BrowserTabPage> {
 /// 标签集合和最近关闭由外层工作区管理，本页不做下载管理或主动清Cookie。
 /// 状态里还维护多套「代数」，用来判定异步回调是否已经过期
 /// （见各字段旁的说明）。
-class _BrowserPageState extends BrowserTabState {
+class _BrowserPageState extends BrowserTabState with WidgetsBindingObserver {
   // 一个标签只拥有一个WebView，工作区管理多个标签，不共享导航或查找状态。
   // 空白页仅表示 WebView 尚无网页或初始网址待修正，不与用户的默认首页混用。
   static const String _startUrl = 'about:blank';
@@ -295,9 +295,21 @@ class _BrowserPageState extends BrowserTabState {
   @override
   void initState() {
     super.initState();
+    // 监听应用前后台切换，确保隐藏的原生 WebView 回到前台后一定恢复可见。
+    WidgetsBinding.instance.addObserver(this);
     _controller = WebViewController(onPermissionRequest: _denyPermission);
     unawaited(_initialize());
     unawaited(_loadMenuVisibility());
+  }
+
+  /// 应用进入后台或回到前台时同步当前标签的原生视图可见性，防止 INVISIBLE 残留到前台。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 只在 paused/resumed 边界同步；inactive/hidden 由随后的 paused 统一处理。
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.resumed) {
+      unawaited(_syncTabActive());
+    }
   }
 
   /// 预读共享菜单隐藏配置；完成后刷新本页以便菜单打开时直接取到最新值。
@@ -357,6 +369,8 @@ class _BrowserPageState extends BrowserTabState {
   /// 返回时发现「页面已经没了」而直接退出，不会往已销毁的状态里写东西。
   @override
   void dispose() {
+    // 先摘掉生命周期监听，避免销毁期间收到系统前后台事件再调原生桥。
+    WidgetsBinding.instance.removeObserver(this);
     _initializationId++;
     _urlEventId++;
     _fullscreenRequestId++;

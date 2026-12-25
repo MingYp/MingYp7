@@ -250,10 +250,15 @@ class BrowserPlatformPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
         val view = requireView(id, session).view.get() ?: error("网页视图已经释放。")
         // 切回仅恢复该WebView，不自动恢复曾被用户暂停的音视频播放。
         if (active) {
+            // 先恢复 Android 视图可见性让 Chromium 收到页面可见通知，再恢复 WebView。
+            view.visibility = View.VISIBLE
             view.onResume()
         } else {
             // 隐藏前暂停现有媒体，防止离屏标签继续发声；不改页面表单或历史栈。
             view.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(media){ media.pause(); });", null)
+            // WebView.onPause() 官方不暂停 JS 计时器与 requestAnimationFrame/WebGL 循环；
+            // 将视图设为 INVISIBLE 触发 Chromium 页面隐藏态以停止后台帧调度，同时保留原尺寸不触发布局重排。
+            view.visibility = View.INVISIBLE
             view.onPause()
         }
     }
