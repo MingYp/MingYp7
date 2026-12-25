@@ -3,8 +3,9 @@
 //       管理各悬浮样式的窗口尺寸、接收 Dart 拖动位移移动窗口、权限撤回与关闭清理。
 // 入口：MusicHost 的显示/隐藏请求、系统 Service 生命周期、通知栏关闭按钮。
 // 取舍：悬浮窗是独立 Flutter 引擎，不依赖主界面存活；关闭悬浮窗只销毁这个引擎与前台服务，
-//       MusicPlaybackService 继续在后台播放。不再在 FlutterView 上覆盖原生拖动 View，
-//       所有触摸按界面控件真实区域分配：按钮走 Flutter onPressed，把手/文字走 Dart onPanUpdate -> moveBy。
+//       MusicPlaybackService 继续在后台播放。拖动由自定义 OverlayDragContainer 拦截触摸完成：
+//       不在 FlutterView 上盖任何遮挡 View；未超过滑动阈值时触摸全给 Flutter 按钮，超过阈值后
+//       原生按屏幕绝对坐标 rawX/rawY 相对按下点移动窗口，不依赖逐帧增量累加，跟手且不抖。
 // ─────────────────────────────────────────────────────────────
 package com.love.mingyp
 
@@ -13,6 +14,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -23,7 +25,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -192,7 +196,8 @@ class MusicOverlayService : Service() {
 
             val texture = FlutterTextureView(this).apply { isOpaque = false }
             val flutter = FlutterView(this, texture)
-            val container = FrameLayout(this)
+            // 容器本身负责识别拖动：不加任何覆盖子 View，不挡按钮点击也不干扰触摸分发。
+            val container = OverlayDragContainer(this)
             flutterView = flutter
             window = container
             container.addView(
@@ -469,21 +474,78 @@ class MusicOverlayService : Service() {
         }
     }
 
-    /** 按悬浮 Dart 发来的逻辑像素相对位移移动窗口位置；窗口已关闭或更新失败只忽略不打断服务。 */
-    fun moveWindowBy(dxLogical: Double, dyLogical: Double) {
-        if (isStopping || destroyed) return
-        val layout = parameters ?: return
-        val container = window ?: return
-        val density = resources.displayMetrics.density
-        layout.x += (dxLogical * density).roundToInt()
-        layout.y += (dyLogical * density).roundToInt()
-        clampToScreen(layout)
-        try {
-            // 窗口仍附着时才刷新坐标，避免在关闭途中抛 WindowManager 异常。
-            if (container.isAttachedToWindow) manager.updateViewLayout(container, layout)
-        } catch (error: RuntimeException) {
-            // 拖动中窗口短暂重排失败只记日志，下一次位移事件会继续修正位置。
-            Log.w(TAG, "移动悬浮窗位置跳过本次更新", error)
+    /**
+     * 悬浮窗承载容器：用标准 ViewGroup 触摸拦截实现零抖动拖动。
+     *
+     * 原理：ACTION_DOWN 与轻微位移（未超 touchSlop）全部放行给 Flutter 按钮与歌词；
+     * 一旦位移超过系统 touchSlop 才拦截后续事件（子 View 收到 ACTION_CANCEL 不会误点），
+     * 之后每次 MOVE 直接按手指屏幕绝对坐标 rawX/rawY 相对按下点的偏移设置窗口 x/y，
+     * 不经 MethodChannel 排队、不做增量累加，也不受窗口移动后 Flutter 局部坐标变化影响。
+     */
+    private inner class OverlayDragContainer(context: Context) : FrameLayout(context) {
+        private var dragging = false
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var startWinX = 0
+        private var startWinY = 0
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (isStopping || destroyed) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragging = false
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    parameters?.let {
+                        startWinX = it.x
+                        startWinY = it.y
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    return false
+                }
+            }
+            if (dragging) return true
+            // 桌面歌词中部保留了纯文本歌词滚动区，只允许从顶部 24dp 把手起拖；
+            // 其它七种样式没有滚动视图，整窗任意位置按住滑动都可拖动（单击按钮不受影响）。
+            val canStartHere = currentStyle != "lyrics" || ev.y <= dp(24).toFloat()
+            if (!canStartHere) return false
+            val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+            if (kotlin.math.abs(ev.rawX - downRawX) > slop || kotlin.math.abs(ev.rawY - downRawY) > slop) {
+                dragging = true
+                return true
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (!dragging) return false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val layout = parameters ?: return true
+                    layout.x = startWinX + (event.rawX - downRawX).roundToInt()
+                    layout.y = startWinY + (event.rawY - downRawY).roundToInt()
+                    clampToScreen(layout)
+                    try {
+                        window?.let {
+                            if (it.isAttachedToWindow) manager.updateViewLayout(it, layout)
+                        }
+                    } catch (error: RuntimeException) {
+                        // 拖动中窗口短暂重排失败只忽略本次，下一帧按绝对坐标自然修正。
+                        Log.w(TAG, "原生拖动更新坐标跳过", error)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                }
+            }
+            return true
+        }
+
+        override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+            // 不允许子 View 禁掉父容器的拖动识别，保证按钮上起拖与把手拖动始终一致可靠。
+            super.requestDisallowInterceptTouchEvent(false)
         }
     }
 

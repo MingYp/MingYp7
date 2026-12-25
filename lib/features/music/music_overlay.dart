@@ -1,18 +1,17 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_overlay.dart
 // 职责：音乐桌面悬浮窗的独立 Flutter 引擎入口与界面：八种样式（迷你播放器、桌面歌词、
-//       透明歌词、状态栏胶囊、极光胶囊、流光玻璃、杂志大字、黑胶唱片）、播放控制、歌词跟随、
-//       尺寸切换与 Flutter 侧拖动窗口（onPanUpdate 直接发相对位移给原生 moveBy，不用原生覆盖层）。
+//       透明歌词、状态栏胶囊、极光胶囊、流光玻璃、杂志大字、黑胶唱片）、播放控制与歌词跟随。
 // 对外入口：runMusicOverlay（由 main.dart 的 musicOverlayMain 转调）。
 // 取舍：悬浮引擎不读数据库、不加载工具箱；歌曲标题、歌词和播放位置都由原生
 //       播放服务经通道推送，主应用与悬浮窗不会各持一套播放状态。
-//       顶部 26 逻辑像素留给原生拖动层，下面全部触摸交给 Flutter 按钮。
+//       窗口拖动由原生 OverlayDragContainer 在超滑动阈值后按屏幕绝对坐标接管，
+//       Dart 不逐帧转发位移消息，消除坐标反馈抖动；未超阈值的点击照常触发 Flutter 按钮。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -52,14 +51,6 @@ class MusicOverlayPlatform {
     await channel.invokeMethod<void>('resize', <String, Object?>{
       'width': width,
       'height': height,
-    });
-  }
-
-  /// 按逻辑像素相对位移移动悬浮窗位置；由把手或歌词文字的 onPanUpdate 触发。
-  static Future<void> moveBy(double dx, double dy) async {
-    await channel.invokeMethod<void>('moveBy', <String, Object?>{
-      'dx': dx,
-      'dy': dy,
     });
   }
 
@@ -329,14 +320,6 @@ class MusicOverlayController extends ChangeNotifier {
     }
   }
 
-  /// 拖动把手或歌词文字时把单帧位移增量下发给原生；忽略窗口关闭瞬间的错误回调。
-  void moveByDragDelta(Offset delta) {
-    // 原生在主线程按到达顺序依次叠加增量，做到 1:1 跟手，无需等待每次回复。
-    unawaited(
-      MusicOverlayPlatform.moveBy(delta.dx, delta.dy).catchError((Object _) {}),
-    );
-  }
-
   /// 播放/暂停。
   Future<void> toggle() => _command(<String, Object?>{'op': 'toggle'});
 
@@ -599,23 +582,17 @@ class _OverlayFrame extends StatelessWidget {
             ),
         child: Column(
           children: <Widget>[
-            // 可见把手条本身就是手势热区：手指按下即开始跟手移动窗口。
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              dragStartBehavior: DragStartBehavior.down,
-              onPanUpdate: (DragUpdateDetails details) =>
-                  controller.moveByDragDelta(details.delta),
-              child: SizedBox(
-                height: 24,
-                width: double.infinity,
-                child: Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.white30,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
+            // 顶部视觉把手提示条；拖动由原生容器统一识别（此区域没有任何按钮，纯展示）。
+            SizedBox(
+              height: 24,
+              width: double.infinity,
+              child: Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.white30,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
@@ -1047,20 +1024,14 @@ class _TransparentLyricsOverlay extends StatelessWidget {
         ],
       );
     }
-    // 整块透明区域都挂 Flutter 拖动识别器：点住任何一行歌词都能直接上下左右拖动。
+    // 纯展示透明区域：原生容器负责在按住滑动超过阈值后拖动窗口，无需 Dart 手势转发。
     return Material(
       color: Colors.transparent,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onPanUpdate: (DragUpdateDetails details) =>
-            controller.moveByDragDelta(details.delta),
-        child: Container(
-          color: Colors.transparent,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          child: body,
-        ),
+      child: Container(
+        color: Colors.transparent,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: body,
       ),
     );
   }
@@ -1074,48 +1045,42 @@ class _StatusBarPillOverlay extends StatelessWidget {
   /// 悬浮控制器。
   final MusicOverlayController controller;
 
-  /// 构建 40px 高的单行胶囊，内边距与圆角保证文字居中不溢出。
+  /// 构建 40px 高的单行胶囊，内边距与圆角保证文字居中不溢出；拖动由原生容器接管。
   @override
   Widget build(BuildContext context) {
     return Material(
       color: Colors.transparent,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onPanUpdate: (DragUpdateDetails details) =>
-            controller.moveByDragDelta(details.delta),
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          decoration: BoxDecoration(
-            color: const Color(0xBD171B26),
-            borderRadius: BorderRadius.circular(19),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            boxShadow: const <BoxShadow>[
-              BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 2)),
-            ],
-          ),
-          child: Row(
-            children: <Widget>[
-              const Icon(Icons.music_note_rounded, size: 15, color: Color(0xFF9ECBFF)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  controller.error ?? _mainLyricText(controller),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: controller.error == null
-                        ? Colors.white
-                        : const Color(0xFFFFB4AB),
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    height: 1.15,
-                  ),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xBD171B26),
+          borderRadius: BorderRadius.circular(19),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          boxShadow: const <BoxShadow>[
+            BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 2)),
+          ],
+        ),
+        child: Row(
+          children: <Widget>[
+            const Icon(Icons.music_note_rounded, size: 15, color: Color(0xFF9ECBFF)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                controller.error ?? _mainLyricText(controller),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: controller.error == null
+                      ? Colors.white
+                      : const Color(0xFFFFB4AB),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1183,23 +1148,18 @@ class _AuroraPillOverlay extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(4, 6, 6, 6),
         child: Row(
           children: <Widget>[
-            // 左侧专用拖动把手区。
-            _DragArea(
-              controller: controller,
-              child: const SizedBox(
-                width: 30,
-                height: double.infinity,
-                child: Icon(
-                  Icons.drag_indicator,
-                  size: 20,
-                  color: Colors.white38,
-                ),
+            // 左侧视觉拖动提示图标（原生容器同样允许此处起拖）。
+            const SizedBox(
+              width: 30,
+              height: double.infinity,
+              child: Icon(
+                Icons.drag_indicator,
+                size: 20,
+                color: Colors.white38,
               ),
             ),
-            // 中间歌词区域同样可按住拖动，不挡右侧按钮。
-            Expanded(
-              child: _DragArea(controller: controller, child: textArea),
-            ),
+            // 中间歌词展示区域；拖动由原生容器统一处理，右侧按钮独立响应点击。
+            Expanded(child: textArea),
             const SizedBox(width: 4),
             // 半透明小圆播放键。
             Material(
@@ -1392,11 +1352,71 @@ class _MinimalLyricsOverlay extends StatelessWidget {
   /// 悬浮控制器。
   final MusicOverlayController controller;
 
-  /// 构建左对齐大字排版与右侧紧凑按钮列。
+  /// 构建左对齐大字排版与右侧紧凑按钮列；拖动由原生容器接管，按钮点击独立生效。
   @override
   Widget build(BuildContext context) {
     final bool twoLines = controller.lyricsLines == 2;
     final String? next = controller.nextLyric;
+    final Widget textBlock = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                controller.error ?? _mainLyricText(controller),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: controller.error == null
+                      ? Colors.white
+                      : const Color(0xFFFFB4AB),
+                  fontSize: twoLines ? 20 : 22,
+                  fontWeight: FontWeight.w800,
+                  height: 1.2,
+                  letterSpacing: 0.3,
+                  shadows: const <Shadow>[
+                    Shadow(color: Colors.black87, blurRadius: 10, offset: Offset(0, 2)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                twoLines
+                    ? (next ?? '${controller.title} · ${controller.artist}')
+                    : '${controller.title} · ${controller.artist}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xC2FFFFFF),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  shadows: <Shadow>[Shadow(color: Colors.black54, blurRadius: 4)],
+                ),
+              ),
+            ],
+          ),
+        ),
+        // 底部细进度线（纯文字风，不加卡片边框）。
+        Padding(
+          padding: const EdgeInsets.only(right: 8, top: 6),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: _progress(controller),
+              minHeight: 2,
+              backgroundColor: Colors.white24,
+              valueColor: const AlwaysStoppedAnimation<Color>(
+                Color(0xCC9CC2FF),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
     return Material(
       color: Colors.transparent,
       child: Container(
@@ -1418,98 +1438,37 @@ class _MinimalLyricsOverlay extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
                 child: Row(
                   children: <Widget>[
-                    Expanded(
-              child: _DragArea(
-                controller: controller,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            controller.error ?? _mainLyricText(controller),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: controller.error == null
-                                  ? Colors.white
-                                  : const Color(0xFFFFB4AB),
-                              fontSize: twoLines ? 20 : 22,
-                              fontWeight: FontWeight.w800,
-                              height: 1.2,
-                              letterSpacing: 0.3,
-                              shadows: const <Shadow>[
-                                Shadow(color: Colors.black87, blurRadius: 10, offset: Offset(0, 2)),
-                              ],
+                    Expanded(child: textBlock),
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        _OverlayIconButton(
+                          tooltip: controller.playing ? '暂停' : '播放',
+                          icon: controller.playing
+                              ? Icons.pause
+                              : Icons.play_arrow,
+                          filled: true,
+                          onPressed: controller.toggle,
+                        ),
+                        const SizedBox(height: 4),
+                        SizedBox(
+                          width: 28,
+                          height: 24,
+                          child: IconButton(
+                            tooltip: '关闭悬浮窗',
+                            onPressed: () => unawaited(controller.hideOverlay()),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 28,
+                              height: 24,
                             ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            twoLines
-                                ? (next ?? '${controller.title} · ${controller.artist}')
-                                : '${controller.title} · ${controller.artist}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xC2FFFFFF),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              shadows: <Shadow>[
-                                Shadow(color: Colors.black54, blurRadius: 4),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // 底部细进度线（纯文字风，不加卡片边框）。
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8, top: 6),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: LinearProgressIndicator(
-                          value: _progress(controller),
-                          minHeight: 2,
-                          backgroundColor: Colors.white24,
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                            Color(0xCC9CC2FF),
+                            iconSize: 15,
+                            color: Colors.white54,
+                            icon: const Icon(Icons.close),
                           ),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-            ),
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                _OverlayIconButton(
-                  tooltip: controller.playing ? '暂停' : '播放',
-                  icon: controller.playing ? Icons.pause : Icons.play_arrow,
-                  filled: true,
-                  onPressed: controller.toggle,
-                ),
-                const SizedBox(height: 4),
-                SizedBox(
-                  width: 28,
-                  height: 24,
-                  child: IconButton(
-                    tooltip: '关闭悬浮窗',
-                    onPressed: () => unawaited(controller.hideOverlay()),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(width: 28, height: 24),
-                    iconSize: 15,
-                    color: Colors.white54,
-                    icon: const Icon(Icons.close),
-                  ),
-                ),
-              ],
-            ),
                   ],
                 ),
               ),
@@ -1783,30 +1742,6 @@ class _VinylDiscState extends State<_VinylDisc>
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 通用拖动热区包装：以按下即开始（down）的方式把 onPanUpdate 位移交给控制器。
-class _DragArea extends StatelessWidget {
-  /// 构造拖动热区；[child] 为内部展示组件。
-  const _DragArea({required this.controller, required this.child});
-
-  /// 悬浮控制器。
-  final MusicOverlayController controller;
-
-  /// 被包住的展示内容。
-  final Widget child;
-
-  /// 包裹 GestureDetector，使整块区域可拖。
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      dragStartBehavior: DragStartBehavior.down,
-      onPanUpdate: (DragUpdateDetails details) =>
-          controller.moveByDragDelta(details.delta),
-      child: child,
     );
   }
 }

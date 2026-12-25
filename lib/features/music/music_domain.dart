@@ -298,7 +298,7 @@ enum MusicOverlayStyle {
   /// 一句话说明，帮助用户在切换前知道会看到什么。
   String get description => switch (this) {
     // 说明迷你播放器的内容与拖动方式。
-    MusicOverlayStyle.mini => '封面、歌名与播放控制卡片，按住顶部把手拖动',
+    MusicOverlayStyle.mini => '封面、歌名与播放控制卡片，按住顶部把手或卡片空白处拖动',
     // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
     MusicOverlayStyle.lyrics => '歌词卡片（当前句+下一句）与播放控制，按住顶部把手拖动',
     // 说明透明歌词无背景、按住文字直接移动。
@@ -308,11 +308,11 @@ enum MusicOverlayStyle {
     // 极光胶囊固定单行外观与可拖区域。
     MusicOverlayStyle.pill => '紫蓝极光圆角胶囊：歌名+大字歌词+播放键，按住左侧手柄或歌词文字拖动',
     // 流光玻璃卡片外观与拖动方式。
-    MusicOverlayStyle.glass => '青蓝紫渐变玻璃感圆角卡，封面+歌词+控制键，支持单行/双行，顶部把手可拖',
+    MusicOverlayStyle.glass => '青蓝紫渐变玻璃感圆角卡，封面+歌词+控制键，支持单行/双行，按住把手或卡片空白处拖动',
     // 杂志大字风格外观与拖动方式。
     MusicOverlayStyle.minimal => '柔光底衬无硬边框的大号粗体歌词与歌名，按住歌词文字可拖，支持单行/双行',
     // 黑胶唱片风格特点。
-    MusicOverlayStyle.vinyl => '左侧黑胶随播放旋转（内嵌封面），右侧歌词与切歌按钮，顶部把手可拖',
+    MusicOverlayStyle.vinyl => '左侧黑胶随播放旋转（内嵌封面），右侧歌词与切歌按钮，按住把手或卡片空白处拖动',
   };
 
   /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃与杂志大字支持。

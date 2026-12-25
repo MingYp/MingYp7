@@ -631,7 +631,7 @@ internal object MusicHost {
         onPlaybackWarning(message)
     }
 
-    /** 处理悬浮引擎调用：ready、播放命令、窗口尺寸、窗口拖动位移、关闭与打开应用。 */
+    /** 处理悬浮引擎调用：ready、播放命令、窗口尺寸、关闭与打开应用；窗口拖动由原生容器直接处理。 */
     private fun handleOverlayCall(
         owner: MusicOverlayService,
         connection: OverlayConnection,
@@ -696,23 +696,6 @@ internal object MusicHost {
                 } catch (error: RuntimeException) {
                     // 窗口已关闭或系统拒绝更新时把原因带给悬浮界面显示。
                     result.error("OVERLAY_RESIZE_FAILED", "调整悬浮窗失败：${error.message}", null)
-                }
-            }
-            // moveBy：悬浮 Flutter 把手或歌词文字拖动时发来的逻辑像素相对位移。
-            "moveBy" -> {
-                val args = call.arguments as? Map<*, *>
-                val dx = (args?.get("dx") as? Number)?.toDouble()
-                val dy = (args?.get("dy") as? Number)?.toDouble()
-                if (dx == null || dy == null) {
-                    result.error("INVALID_MOVE", "拖动位移参数无效。", null)
-                    return
-                }
-                // 位移失败只回传错误给悬浮 Dart（内部会忽略，不打断播放与悬浮窗）。
-                try {
-                    owner.moveWindowBy(dx, dy)
-                    result.success(null)
-                } catch (error: RuntimeException) {
-                    result.error("OVERLAY_MOVE_FAILED", "移动悬浮窗失败：${error.message}", null)
                 }
             }
             // hideOverlay：与主界面关闭共用同一条流程。
