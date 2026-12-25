@@ -214,9 +214,16 @@ class MusicOverlayService : Service() {
                 else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    // 关键：不加 NO_LIMITS 时系统会把 TYPE_APPLICATION_OVERLAY 夹进状态栏/导航栏内框，
+                    // 导致 y=0 被二次偏移到状态栏下沿、上下左右永远差一截。加上后由本服务 clampToScreen 自行控制边界。
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT,
             ).apply {
+                // API 30+ 不再为系统栏 inset 适配窗口位置，保证 layout.x/y 与全屏物理像素 1:1 对应。
+                if (Build.VERSION.SDK_INT >= 30) {
+                    fitInsetsTypes = 0
+                }
                 gravity = Gravity.TOP or Gravity.LEFT
                 applyInitialPosition(this, currentStyle)
             }
@@ -602,16 +609,21 @@ class MusicOverlayService : Service() {
             // Android 10 及以下用资源状态栏高度兜底 top 边界，防止状态栏歌词被压进状态栏。
             top = statusBarBottomPx()
         }
-        // 状态栏歌词放开全屏纵向定位：允许放到状态栏所在的顶部区域（y=0）或屏幕最底部，只钳制在屏幕边界内。
-        val fullVertical = currentStyle == "statusBar"
-        val topBound = if (fullVertical) 0 else top
-        val bottomInset = if (fullVertical) 0 else bottom
-        val availableWidth = (width - left - right).coerceAtLeast(1)
+        // 状态栏歌词放开全屏横纵定位：上下可到 y=0（状态栏处）或屏幕最底，左右可贴屏幕左右边缘，只受屏幕总边界约束。
+        val fullScreen = currentStyle == "statusBar"
+        val topBound = if (fullScreen) 0 else top
+        val bottomInset = if (fullScreen) 0 else bottom
+        val leftBound = if (fullScreen) 0 else left
+        val rightInset = if (fullScreen) 0 else right
+        val availableWidth = (width - leftBound - rightInset).coerceAtLeast(1)
         val availableHeight = (height - topBound - bottomInset).coerceAtLeast(1)
         // 小屏幕放不下完整宽度时缩小到可用区域，保证窗口始终可见。
         layout.width = layout.width.coerceIn(1, availableWidth)
         layout.height = layout.height.coerceIn(1, availableHeight)
-        layout.x = layout.x.coerceIn(left, (width - right - layout.width).coerceAtLeast(left))
+        layout.x = layout.x.coerceIn(
+            leftBound,
+            (width - rightInset - layout.width).coerceAtLeast(leftBound),
+        )
         layout.y = layout.y.coerceIn(
             topBound,
             (height - bottomInset - layout.height).coerceAtLeast(topBound),

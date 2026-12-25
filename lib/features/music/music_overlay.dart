@@ -367,32 +367,13 @@ class MusicOverlayController extends ChangeNotifier {
     }
   }
 
-  /// 点击桌面歌词文字：展开或收起下方的控制面板（窗口高度随之增减）。
+  /// 点击桌面歌词文字：同一帧内同步更新面板显示状态并请求原生调整窗口高度（歌词由 Stack 定高钉死不闪动）。
   void toggleDesktopExpanded() {
-    if (_style != MusicOverlayStyle.lyrics || _desktopTransitionBusy) return;
-    unawaited(_toggleDesktopExpandedAsync());
-  }
-
-  bool _desktopTransitionBusy = false;
-
-  /// 展开/收起严格按「先让原生窗口改好高度，再切面板挂载状态」的顺序执行，
-  /// 避免窗口还是矮的时先塞进 182 高面板把歌词挤压变形（或收起后先留白再跳变）。
-  Future<void> _toggleDesktopExpandedAsync() async {
-    _desktopTransitionBusy = true;
-    try {
-      final bool targetExpand = !_desktopExpanded;
-      await _resizeForStyle(expandedOverride: targetExpand);
-      _desktopExpanded = targetExpand;
-      notifyListeners();
-      unawaited(
-        MusicOverlayPlatform.setOverlayInteraction(
-          locked: _desktopConfig.locked,
-          dragBottom: _desktopExpanded ? desktopLyricHeight : null,
-        ).catchError((Object _) {}),
-      );
-    } finally {
-      _desktopTransitionBusy = false;
-    }
+    if (_style != MusicOverlayStyle.lyrics) return;
+    _desktopExpanded = !_desktopExpanded;
+    // 立即重建界面与原生 resize 请求同一帧并行发出，避免先改窗口后下一帧挂/卸面板造成的闪一下。
+    notifyListeners();
+    unawaited(_resizeForStyle());
   }
 
   /// 悬浮控制台里修改桌面歌词参数：本地即时生效，同时回传宿主同步主界面并落库。
@@ -426,13 +407,10 @@ class MusicOverlayController extends ChangeNotifier {
         final double h = (_statusConfig.fontSize * 1.35 + 10)
             .clamp(20.0, 56.0)
             .toDouble();
-        final double travel = ((screenW - w - 16) / 2).clamp(0.0, 500.0);
-        final double baseX = switch (_statusConfig.align) {
-          'left' => 8.0,
-          'right' => screenW - w - 8.0,
-          _ => (screenW - w) / 2,
-        };
-        final double x = baseX + (_statusConfig.hOffset - 0.5) * 2 * travel;
+        // 左右滑块直接映射为全屏横向位置：0% 左边缘贴屏幕最左，50% 水平居中，100% 右边缘贴屏幕最右。
+        // 对齐方式（居左/居中/居右）独立控制窗口内部文字的排布。
+        final double maxTravelX = (screenW - w).clamp(0.0, 5000.0);
+        final double x = _statusConfig.hOffset.clamp(0.0, 1.0) * maxTravelX;
         // 上下覆盖全屏：0 为屏幕最顶端（可放进状态栏位置），1 为屏幕最底部。
         final double y = (_statusConfig.vOffset.clamp(0.0, 1.0)) *
             (_screenHeight - h).clamp(1.0, 5000.0);
