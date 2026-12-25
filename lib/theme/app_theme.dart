@@ -12,6 +12,8 @@
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
+import 'horizontal_slide_page_transitions.dart';
+
 // #region 圆角体系
 // 圆角按「控件越小越圆、容器越大越方」分四档，避免各页各写一个数字导致风格散掉。
 const double _radiusChip = 10;
@@ -149,6 +151,12 @@ ThemeData _build(Brightness brightness) {
   return ThemeData(
     colorScheme: colors,
     scaffoldBackgroundColor: colors.surface,
+    // Android 页面统一整页水平滑动；返回时当前页向右移出，不再轻微缩小或淡出。
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: <TargetPlatform, PageTransitionsBuilder>{
+        TargetPlatform.android: HorizontalSlidePageTransitionsBuilder(),
+      },
+    ),
     // 水波纹比默认的闪光更安静，符合简约的整体手感；触摸目标尺寸保持默认，不牺牲可点性。
     splashFactory: InkRipple.splashFactory,
     iconTheme: IconThemeData(color: colors.onSurface),
@@ -566,11 +574,6 @@ const Map<String, _ToolTintSpec> _toolTints = <String, _ToolTintSpec>{
   'calc': _ToolTintSpec(
     AppToolTint(Color(0xFFFCEBDF), Color(0xFFB26A34)),
     AppToolTint(Color(0xFF3B2A1E), Color(0xFFEBB48A)),
-  ),
-  // 表格：紫罗兰，和阅读的靛紫区分：更偏紫、更亮一档
-  'table': _ToolTintSpec(
-    AppToolTint(Color(0xFFF0E6F7), Color(0xFF7B4A9E)),
-    AppToolTint(Color(0xFF2E1F36), Color(0xFFCDA9E0)),
   ),
   // 音乐：品红，和记账的玫红错开，偏粉紫一些便于首页并排辨认
   'music': _ToolTintSpec(

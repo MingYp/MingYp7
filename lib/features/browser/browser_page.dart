@@ -21,6 +21,8 @@ import 'browser_domain.dart';
 import 'browser_element_block_domain.dart';
 import 'browser_block_rules_page.dart';
 import 'browser_library_page.dart';
+import 'browser_local_html_store.dart';
+import 'browser_local_html_uri.dart';
 import 'browser_reader_domain.dart';
 import 'browser_reader_mode_page.dart';
 import 'browser_offline_page.dart';
@@ -113,6 +115,8 @@ class _BrowserPageState extends BrowserTabState {
   // 网页取色模式是否已开启（仅影响下一次点击的提示与状态，不修改网页样式）。
   bool _colorPicking = false;
   String _currentUrl = _startUrl;
+  // 本地 HTML 虚拟地址不含真实私有路径，这里缓存展示文件名供地址栏和标签标题回退。
+  final Map<int, String> _localHtmlNames = <int, String>{};
   String _title = '';
   bool _ready = false;
   bool _initializing = false;
@@ -229,7 +233,19 @@ class _BrowserPageState extends BrowserTabState {
   /// 路由和标签同时可见才允许系统交互，离屏网页不能借共享路由抢前台资格。
   bool get _routeCurrent =>
       mounted && widget.active && (ModalRoute.of(context)?.isCurrent ?? true);
-  bool get _hasPage => isValidHttpUrl(_currentUrl);
+  bool get _hasPage =>
+      isValidHttpUrl(_currentUrl) || isBrowserLocalHtmlUrl(_currentUrl);
+
+  /// 把内部浏览地址转成可编辑栏文案；本地 HTML 显示文件名而不是应用内部协议。
+  String _displayAddress(String url) {
+    // 空白起始页不显示内部 about:blank，保留原有无地址占位语义。
+    if (url == _startUrl) return '';
+    final int? localId = browserLocalHtmlIdFromUrl(url);
+    // 普通网页保持原始网址，地址栏继续允许用户直接修改和提交。
+    if (localId == null) return url;
+    final String name = _localHtmlNames[localId] ?? browserLocalHtmlDisplayName(url);
+    return name == '本地 HTML' ? name : '本地 HTML · $name';
+  }
 
   /// 首帧前建好控制器并启动初始化；此时还没开始任何网页加载。
   @override
@@ -472,7 +488,10 @@ class _BrowserPageState extends BrowserTabState {
       final String? initial = widget.initialUrl;
       // 调用方明确传入网址时优先处理，不用默认首页覆盖签到目标。
       if (initial != null && initial.trim().isNotEmpty) {
-        final Uri? uri = parseHttpAddress(initial);
+        final String address = initial.trim();
+        final Uri? uri =
+            parseHttpAddress(address) ??
+            (isBrowserLocalHtmlUrl(address) ? Uri.parse(address) : null);
         // 无效初始网址保留待修正，不能悄悄送给搜索引擎。
         if (uri == null) {
           // 原生初始页本来就是空白；不再发一次加载回调，以免把待修正的网址清掉。
@@ -545,6 +564,15 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _submitAddress(String input) async {
     // 尚未初始化完成时没有可导航的 WebView，直接忽略提交。
     if (!_ready) return;
+    final String text = input.trim();
+    // 地址栏允许直接粘贴本应用本地 HTML 地址；本地页面未修改直接回车则按刷新处理。
+    if (isBrowserLocalHtmlUrl(text) ||
+        (isBrowserLocalHtmlUrl(_currentUrl) &&
+            text == _displayAddress(_currentUrl))) {
+      _addressFocus.unfocus();
+      await _load(Uri.parse(isBrowserLocalHtmlUrl(text) ? text : _currentUrl));
+      return;
+    }
     final Uri? searchTarget = _searchUriFor(input);
     final BrowserAddressResult result = resolveBrowserAddress(
       input,
@@ -636,10 +664,11 @@ class _BrowserPageState extends BrowserTabState {
     // 页面还没初始化完或已销毁时发起的加载没有意义，直接丢弃。
     if (!mounted || !_ready) return;
     final String target = uri.toString();
+    final int? localHtmlId = browserLocalHtmlIdFromUrl(target);
     // 判断是不是「同文档锚点跳转」：同一个网址只改了 # 后面的部分。
     // 这种跳转不产生新的页面加载，不能当成一次新访问，否则历史里会多出一条。
     final bool anchor =
-        isValidHttpUrl(target) &&
+        (isValidHttpUrl(target) || localHtmlId != null) &&
         _hasPage &&
         target != _currentUrl &&
         _visitKey(target) == _visitKey(_currentUrl);
@@ -671,11 +700,16 @@ class _BrowserPageState extends BrowserTabState {
       _bookmarkKnown = false;
       // 用户正在地址栏输入时不覆盖他的内容。
       if (!_addressFocus.hasFocus) {
-        _address.text = target == _startUrl ? '' : target;
+        _address.text = _displayAddress(target);
       }
     });
     try {
-      await _controller.loadRequest(uri);
+      // 本地 HTML 从应用私有副本解码后交同一 WebView；普通网页继续原网络请求加载。
+      if (localHtmlId != null) {
+        await _loadLocalHtml(localHtmlId, navigation, target);
+      } else {
+        await _controller.loadRequest(uri);
+      }
     } catch (error) {
       // 只有失败请求仍属于当前导航、且目标没被换掉时才显示错误：
       // 用户可能已经去了新页面，旧请求的失败不该把新页面弄成错误状态。
@@ -684,15 +718,46 @@ class _BrowserPageState extends BrowserTabState {
           _loading = false;
           // 加载失败，这次访问不写入历史记录。
           _historyAllowed = false;
-          _hardError = '无法加载网页：${_errorText(error)}';
+          _hardError = localHtmlId == null
+              ? '无法加载网页：${_errorText(error)}'
+              : '无法打开本地 HTML：${_errorText(error)}';
         });
       }
     }
   }
 
+  /// 把本地 HTML 收藏的私有副本交给当前标签的 WebView，并保留虚拟地址作为页面身份。
+  Future<void> _loadLocalHtml(
+    int id,
+    int navigation,
+    String target,
+  ) async {
+    final BrowserLocalHtmlDocument? document =
+        await BrowserLocalHtmlStore.getById(id);
+    // 收藏已删除或旧地址失效时明确报错，不加载同名或另一份文档替代。
+    if (document == null) {
+      throw StateError('该本地 HTML 已不在收藏中，请到收藏页重新导入');
+    }
+    // 保存文件名供地址栏与无标题文档显示，不让内部随机文件名冒充用户文件名。
+    _localHtmlNames[id] = document.name;
+    final String html = await BrowserLocalHtmlStore.readHtml(document);
+    // 读取期间用户可能已切换标签或再次导航，旧结果不能覆盖新的页面请求。
+    if (!mounted || navigation != _navigationId || target != _currentUrl) {
+      return;
+    }
+    final BrowserPlatformBridge? bridge = _platform;
+    // 只有已连上原标签平台桥才能把虚拟地址写入历史；异常时让外层显示明确失败。
+    if (bridge == null) throw StateError('网页平台连接尚未就绪。');
+    // 以虚拟地址同时作 baseUrl 和历史地址，WebView 的地址回调、锚点与前进后退保持同一身份。
+    await bridge.loadLocalHtml(
+      baseUrl: browserLocalHtmlUri(id, name: document.name).toString(),
+      html: html,
+    );
+  }
+
   /// 网页请求导航时的守门人：决定「放行导航」还是「拦下」。
   ///
-  /// 只允许 http(s) 与我们自己的空白起始页通过；intent://、支付、电话等
+  /// 允许 http(s)、空白起始页与本应用本地 HTML 地址通过；intent://、支付、电话等
   /// 一律拦下，避免网页把用户带到别的应用。拦下时给出一次提示并可复制链接。
   NavigationDecision _navigationRequest(NavigationRequest request) {
     // 页面已销毁就什么都不放行，避免对已释放的控制器操作。
@@ -722,6 +787,18 @@ class _BrowserPageState extends BrowserTabState {
         }
       }
       return NavigationDecision.navigate;
+    }
+    // 本地 HTML 之间的链接也走统一加载入口，不能把应用虚拟协议交给系统当未知网页处理。
+    if (isBrowserLocalHtmlUrl(request.url)) {
+      // 原生历史中的本地 HTML 仍有完整文档，放行后退/前进才能复用原历史页而不重复读取。
+      if (_historyMove) return NavigationDecision.navigate;
+      final bool sameDocument =
+          _hasPage && _visitKey(request.url) == _visitKey(_currentUrl);
+      // 当前本地文档内的锚点只改片段，由 WebView 自己滚动，无需重新读取正文。
+      if (sameDocument) return NavigationDecision.navigate;
+      // 跨到另一份本地 HTML 时阻止原生自定义协议导航，并异步改走原加载入口。
+      unawaited(_load(Uri.parse(request.url)));
+      return NavigationDecision.prevent;
     }
     // 即使站点发来 intent/支付/电话链接也不打开应用；复制动作仍由用户自己点击。
     // 同一个被拦网址只提示一次，避免连续重试时刷屏。
@@ -764,7 +841,7 @@ class _BrowserPageState extends BrowserTabState {
       _bookmarkKnown = false;
       _title = '';
       // 地址栏正在输入时不打断用户。
-      if (!_addressFocus.hasFocus) _address.text = url == _startUrl ? '' : url;
+      if (!_addressFocus.hasFocus) _address.text = _displayAddress(url);
     });
   }
 
@@ -830,7 +907,7 @@ class _BrowserPageState extends BrowserTabState {
         // 只有「仅改地址」的情况才主动结束加载态；正常加载交给 PageFinished。
         if (urlOnlyMove || _anchorNavigation) _loading = false;
         if (!_addressFocus.hasFocus) {
-          _address.text = nativeUrl == _startUrl ? '' : nativeUrl;
+          _address.text = _displayAddress(nativeUrl);
         }
       });
       // URL-only 历史遍历/SPA 可单独完成；若随后出现主文档 start，计数复核取消提前同步。
@@ -879,7 +956,13 @@ class _BrowserPageState extends BrowserTabState {
         return;
       }
       // 标题和前进后退能力各是一次异步查询，取完再一起复核一次。
-      final String title = (await _controller.getTitle()) ?? '';
+      String title = (await _controller.getTitle()) ?? '';
+      final int? localHtmlId = browserLocalHtmlIdFromUrl(first);
+      // 本地 HTML 可能没有 title 标签，回退到用户文件名让标签页和收藏不显示空白标题。
+      if (localHtmlId != null && title.trim().isEmpty) {
+        title = _localHtmlNames[localHtmlId] ??
+            browserLocalHtmlDisplayName(first);
+      }
       final bool back = await _controller.canGoBack();
       final bool forward = await _controller.canGoForward();
       // 两次异步查询期间可能已经换页；换代就丢弃结果，不用旧导航态覆盖新页面。
@@ -900,8 +983,9 @@ class _BrowserPageState extends BrowserTabState {
       if (urlOnlyStartCount != null && urlOnlyStartCount != _pageStartCount) {
         return;
       }
-      // 只有 http(s) 才参与收藏与历史，空白页等内部地址不记。
+      // 网页与本地 HTML 都是可浏览页面；前者参与网页星标，后者已由本地收藏保存。
       final bool http = isValidHttpUrl(url);
+      final bool local = isBrowserLocalHtmlUrl(url);
       // 到这里信息可信，一次性发布到界面，避免多帧闪烁。
       setState(() {
         _currentUrl = url;
@@ -916,7 +1000,7 @@ class _BrowserPageState extends BrowserTabState {
         }
         // 地址栏正在输入时不打断用户。
         if (!_addressFocus.hasFocus) {
-          _address.text = url == _startUrl ? '' : url;
+          _address.text = _displayAddress(url);
         }
       });
       // 隐藏标签完成加载后也立即暂停媒体，初始化中的网页不能绕过切换暂停。
@@ -929,8 +1013,8 @@ class _BrowserPageState extends BrowserTabState {
       // 这里重新注入，否则浮球还在、点击却不再被拦截（用户会看到「屏蔽失效、又跳走了」）。
       if (_blockPicking) unawaited(_injectBlockPicker());
       try {
-        // 收藏状态独立查询；它失败不应影响标题与导航已经同步好的结果。
-        final bool marked = http && await BrowserRepository.isBookmarked(url);
+        // 网页查询独立星标；本地 HTML 已保存在收藏页，用实心星标避免重复收藏入口。
+        final bool marked = local || (http && await BrowserRepository.isBookmarked(url));
         // 收藏查询返回时再复核代次，旧网址不能覆盖当前页星标。
         if (!mounted || navigation != _navigationId || request != _metadataId) {
           return;
@@ -958,9 +1042,9 @@ class _BrowserPageState extends BrowserTabState {
           (urlOnlyStartCount != null && urlOnlyStartCount != _pageStartCount)) {
         return;
       }
-      // 这些情况都不该写入历史：非 http(s)、加载失败、加载中出错、
+      // 这些情况都不该写入历史：非网页/本地收藏地址、加载失败、加载中出错、
       // 只是锚点跳转、或者不是 PageFinished 又不允许记 SPA。
-      if (!http ||
+      if ((!http && !local) ||
           !_historyAllowed ||
           _hardError != null ||
           _anchorNavigation ||
@@ -1003,10 +1087,16 @@ class _BrowserPageState extends BrowserTabState {
     }
   }
 
-  /// 访问去重键：http(s) 网址归一化后再比，其余地址按原样比较。
+  /// 访问去重键：http(s) 网址归一化后再比，本地 HTML 只按收藏身份比较，其余原样比较。
   /// 用它判断「是不是同一个页面」，避免同一个网址的不同写法被当成两次访问。
-  String _visitKey(String url) =>
-      isValidHttpUrl(url) ? browserVisitKey(url) : url;
+  String _visitKey(String url) {
+    // 本地 HTML 的展示文件名和片段都不改变文档身份，去掉它们才能识别页内锚点。
+    final int? localId = browserLocalHtmlIdFromUrl(url);
+    if (localId != null) return browserLocalHtmlUri(localId).toString();
+    // 普通网页继续沿用原 URL 归一化，避免改坏既有的重定向/历史去重。
+    if (isValidHttpUrl(url)) return browserVisitKey(url);
+    return url;
+  }
 
   // #region 元素屏蔽（隐藏广告区块）
   // 读取当前站点的规则并注入隐藏脚本；读取失败只是这页不屏蔽，不影响浏览。
@@ -1358,6 +1448,11 @@ class _BrowserPageState extends BrowserTabState {
           setState(() => _loading = false);
         }
       } else {
+        // 本地 HTML 按原收藏重新读取正文，刷新、桌面版切换和工具重注入都走同一路径。
+        if (isBrowserLocalHtmlUrl(_currentUrl)) {
+          await _load(Uri.parse(_currentUrl));
+          return;
+        }
         // 刷新等同于重新访问当前地址：换代并把当前地址记成待确认目标。
         _newVisit(explicit: true);
         _pendingTarget = _currentUrl;
@@ -1442,13 +1537,18 @@ class _BrowserPageState extends BrowserTabState {
   // #endregion
 
   // #region 收藏、管理页及用户主动外开
-  /// 顶栏星标按钮：已收藏则先确认再取消，未收藏则直接收藏到默认收藏。
+  /// 顶栏星标按钮：网页已收藏则先确认再取消，未收藏则直接收藏到默认收藏。
   ///
   /// 为什么取消要弹确认：收藏是用户主动积累的内容，误点丢掉的代价比多点一次大。
   /// 为什么收藏不用确认：收藏是无损操作，多余的弹窗只会拖慢高频动作。
   Future<void> _toggleBookmark() async {
     // 页面未就绪、还在加载或收藏状态未知时不给点，避免写错目标。
     if (!_hasPage || !_bookmarkKnown || _bookmarkBusy || _loading) return;
+    // 本地 HTML 已由收藏页持久保存，星标只表达保存态，不重复写进网页收藏表。
+    if (isBrowserLocalHtmlUrl(_currentUrl)) {
+      _showMessage('本地 HTML 已保存在收藏中，可在“收藏与历史”里打开或删除。');
+      return;
+    }
     // 把网址和导航代数先固定下来：后面每个 await 之后都要用它核对
     // 「用户还没换页」，否则会把 A 页的收藏结果写到 B 页上。
     final String url = _currentUrl;
@@ -1548,10 +1648,15 @@ class _BrowserPageState extends BrowserTabState {
       final bool scriptChanged = await _installUserScript();
       if (!mounted) return;
       if (url != null) {
-        // 用户选了某条记录：只有能解析成 http(s) 地址才导航，
+        // 用户选了某条记录：网页走原 HTTP(S) 导航，本地 HTML 走同一标签的本地加载入口。
+        final Uri? localUri = isBrowserLocalHtmlUrl(url) ? Uri.parse(url) : null;
+        // 能解析成本地收藏或 HTTP(S) 地址才导航，
         // 脏数据不猜、不搜索，只提示去管理页修改或删除。
         final Uri? uri = parseHttpAddress(url);
-        if (uri == null) {
+        // 本地收藏交原标签统一加载入口，不能当成普通 HTTP(s) 地址拒绝。
+        if (localUri != null) {
+          await _load(localUri);
+        } else if (uri == null) {
           _showMessage('该记录不是可浏览的 HTTP(s) 地址，可以在管理页编辑或删除。');
           if (_ready) await _synchronize();
         } else {
@@ -1560,7 +1665,12 @@ class _BrowserPageState extends BrowserTabState {
       } else if (scriptChanged && _ready && _hasPage) {
         // 关闭管理页时没有选择其它网址：脚本变了就刷新当前页，让正在看的页面用上新脚本。
         try {
-          await _controller.reload();
+          // 本地 HTML 从私有副本重新注入比原 WebView reload 更确定带出新设置。
+          if (isBrowserLocalHtmlUrl(_currentUrl)) {
+            await _load(Uri.parse(_currentUrl));
+          } else {
+            await _controller.reload();
+          }
         } catch (_) {
           // 页面还在空白时刷新失败不算错误。
         }
@@ -1582,6 +1692,11 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _copyLink([String? url]) async {
     final String value = url ?? _currentUrl;
     if (value == _startUrl || value.isEmpty) return;
+    // 本地 HTML 的内部收藏地址不对应网络链接，不把不可移植的协议写进剪贴板。
+    if (isBrowserLocalHtmlUrl(value)) {
+      _showMessage('本地 HTML 保存在本机，没有可分享的在线链接');
+      return;
+    }
     try {
       await Clipboard.setData(ClipboardData(text: value));
       if (mounted) _showMessage('已复制链接');
@@ -1596,6 +1711,11 @@ class _BrowserPageState extends BrowserTabState {
   /// 所以这里只由菜单调用，且要求当前路由仍然可见。
   Future<void> _openSystemBrowser() async {
     if (!_routeCurrent || !_hasPage || !_ready) return;
+    // 系统浏览器不能读取应用私有副本，本地 HTML 继续在当前上网标签中浏览。
+    if (isBrowserLocalHtmlUrl(_currentUrl)) {
+      _showMessage('本地 HTML 仅在本应用的上网标签中打开');
+      return;
+    }
     try {
       await _platform?.openSystemBrowser(_currentUrl);
       if (mounted) _showMessage('已把请求交给系统浏览器。');
@@ -2068,6 +2188,8 @@ class _BrowserPageState extends BrowserTabState {
                     prefixIcon: Icon(
                       _hardError != null
                           ? Icons.warning_amber
+                          : isBrowserLocalHtmlUrl(_currentUrl)
+                          ? Icons.description_outlined
                           : _currentUrl.startsWith('https:')
                           ? Icons.lock_outline
                           : _currentUrl.startsWith('http:')
@@ -2090,7 +2212,11 @@ class _BrowserPageState extends BrowserTabState {
                     ),
                   ),
                   IconButton(
-                    tooltip: _bookmarked ? '取消收藏' : '收藏到默认收藏',
+                    tooltip: isBrowserLocalHtmlUrl(_currentUrl)
+                        ? '本地 HTML 已保存在收藏'
+                        : _bookmarked
+                        ? '取消收藏'
+                        : '收藏到默认收藏',
                     // 只在「页面可收藏、收藏状态已知、不在加载、没有并发操作」时才可点。
                     onPressed:
                         _ready &&
@@ -2724,9 +2850,13 @@ class _BrowserPageState extends BrowserTabState {
     // 空白地址无法作为分享内容，直接返回。
     if (url.isEmpty) return;
     final String title = _title.trim();
+    // 本地 HTML 只分享可读文件名说明，不把应用内部虚拟地址交给其他应用当网址。
+    final String sharedTarget = isBrowserLocalHtmlUrl(url)
+        ? '${_displayAddress(url)}（保存在设备上）'
+        : url;
     try { // 分享失败只提示，不改当前网页或剪贴板
       final bool shared = await bridge.shareText(
-        '${title.isEmpty ? '网页' : title}\n$url',
+        '${title.isEmpty ? '网页' : title}\n$sharedTarget',
       );
       // 异步调用期间页面可能已关闭，此时不再提示。
       if (mounted) {

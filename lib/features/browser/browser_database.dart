@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：浏览器私有SQLite连接与无损迁移；v3离线正文，v4只追加最近关闭页元数据。
+// 职责：浏览器私有SQLite连接与无损迁移；v3离线正文，v4最近关闭页，v6本地 HTML 收藏。
 // 对外入口：BrowserDatabase.instance；业务事务与数据校验交给 repository。
 // 取舍：沿用 browser.db 和原 bookmarks/history，不重建、不重编号、不改旧时间；
 //       仅加可空 folder_id、文件夹/设置表与排序索引，不预置任何收藏或文件夹。
@@ -46,7 +46,7 @@ class BrowserDatabase {
       final String dir = await getDatabasesPath();
       return await openDatabase(
         p.join(dir, 'browser.db'),
-        version: 5,
+        version: 6,
         onConfigure: (Database db) async {
           // 在 schema 事务之外启用外键，阻止孤立文件夹引用；不清理任何旧行。
           await db.execute('PRAGMA foreign_keys = ON');
@@ -77,6 +77,8 @@ class BrowserDatabase {
           await _createReaderSchema(db);
           await _createClosedTabs(db);
           await _createDownloadHistory(db);
+          // 新安装也创建本地 HTML 索引表，与后续升级后的结构保持一致。
+          await _createLocalHtmlDocuments(db);
         },
         onUpgrade: (Database db, int oldVersion, int newVersion) async {
           // v1 收藏保留身份，只增量补齐文件夹与设置。
@@ -99,6 +101,8 @@ class BrowserDatabase {
           if (oldVersion < 4) await _createClosedTabs(db);
           // 下载清单只存显式请求的元数据，不保存Cookie、临时路径或可执行内容。
           if (oldVersion < 5) await _createDownloadHistory(db);
+          // 本地 HTML 只追加元数据表，原收藏、历史、阅读数据和脚本不受影响。
+          if (oldVersion < 6) await _createLocalHtmlDocuments(db);
         },
       );
     } // 保留原始打开原因供模块处理，不把失败数据库伪装成空库。
@@ -116,6 +120,23 @@ class BrowserDatabase {
     )''');
     await db.execute(
       'CREATE INDEX idx_download_started ON download_history(started_at DESC, id DESC)',
+    );
+  }
+
+  /// 新建本地 HTML 收藏的元数据表；文件内容放在应用私有目录，避免大文件撑破单行游标。
+  static Future<void> _createLocalHtmlDocuments(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE local_html_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        stored_name TEXT NOT NULL UNIQUE,
+        imported_at INTEGER NOT NULL,
+        byte_size INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX local_html_imported_order '
+      'ON local_html_documents(imported_at DESC, id DESC)',
     );
   }
 

@@ -15,14 +15,13 @@ import '../features/ebook/ebook_page.dart';
 import '../features/ledger/ledger_page.dart';
 import '../features/music/music_page.dart';
 import '../features/notes/notes_page.dart';
-import '../features/table/table_page.dart';
 import '../features/timer/timer_page.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_widgets.dart';
 import '../toolbox/toolbox_domain.dart';
 
 // #region 工具页面构造
-// 九个根页面的构造入口集中在这里；参数与首页打开时保持一致，不额外预填业务数据。
+// 八个根页面的构造入口集中在这里；参数与首页打开时保持一致，不额外预填业务数据。
 final Map<String, WidgetBuilder> _toolPageBuilders = <String, WidgetBuilder>{
   'notes': (_) => const NotesPage(),
   'ebook': (_) => const EbookPage(),
@@ -32,7 +31,6 @@ final Map<String, WidgetBuilder> _toolPageBuilders = <String, WidgetBuilder>{
   'browser': (_) => const BrowserPage(),
   'ledger': (_) => const LedgerPage(),
   'calc': (_) => const CalcPage(),
-  'table': (_) => const TablePage(),
   // 音乐页与首页共用同一控制器单例，切换工具不会打断后台播放。
   'music': (_) => const MusicPage(),
 };
@@ -54,7 +52,7 @@ Future<void> showToolSwitcher(BuildContext context, String currentToolId) async 
   if (builder == null) return;
   await Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
-      // 路由名与首页保持一致，供根导航记录最近使用工具。
+      // 路由名与首页保持一致，供根导航判断当前页面。
       settings: RouteSettings(
         name: selected == 'timer' ? '/timer' : '/tool/$selected',
       ),
@@ -63,7 +61,7 @@ Future<void> showToolSwitcher(BuildContext context, String currentToolId) async 
   );
 }
 
-/// 工具切换弹层的状态无关展示：以网格列出九个工具，当前工具高亮但不可重复选择。
+/// 工具切换弹层的状态无关展示：以网格列出八个工具，当前工具高亮但不可重复选择。
 class _ToolSwitcherSheet extends StatelessWidget {
   /// 构造：传入当前工具身份，用于高亮当前项。
   const _ToolSwitcherSheet({required this.currentToolId});
@@ -71,7 +69,7 @@ class _ToolSwitcherSheet extends StatelessWidget {
   /// 当前工具稳定 ID。
   final String currentToolId;
 
-  /// 弹层布局：标题、说明与九个工具入口。
+  /// 弹层布局：标题、说明与八个工具入口。
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);

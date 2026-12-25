@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：工具箱入口身份、顺序、最近使用、首页布局、桌面图标与主题的纯值对象及转换规则。
+// 职责：工具箱入口身份、顺序、首页布局、桌面图标与主题的纯值对象及转换规则。
 // 对外入口：ToolboxTool、ToolboxPreferences、ToolboxAppearance、ToolboxLayout、
-//           ToolboxLauncherIcon、ToolboxIconFit、ToolboxLauncher、toolboxTools、toolboxToolForRoute。
+//           ToolboxLauncherIcon、ToolboxIconFit、ToolboxLauncher、toolboxTools。
 // 取舍：只保存入口身份与自选快捷动作，不读取各功能数据库；集合防御性复制，不读时钟或 IO。
 // ─────────────────────────────────────────────────────────────
 
@@ -23,42 +23,32 @@ class ToolboxTool {
   final String description;
 }
 
-/// 九个平级入口：原有六个保持原始顺序，新增的计算、表格与音乐排在末尾，
-/// 这样旧存档里的既有排序不受影响，归一化时只会往尾部补齐新增项。
+/// 八个平级入口：原有六个保持原始顺序，计算与音乐排在末尾，
+/// 这样旧存档里的既有排序不受影响，归一化时只会往尾部补齐当前入口。
 /// 旧通知及悬浮返回仍使用 /timer。
 const List<ToolboxTool> toolboxTools = <ToolboxTool>[
   ToolboxTool('notes', '笔记', '记录文字与图片'),
-  // 显示名称按用户要求精简；稳定身份继续用于原排序、最近使用和系统回跳，改名不影响已存数据。
+  // 显示名称按用户要求精简；稳定身份继续用于原排序和系统回跳，改名不影响已存数据。
   ToolboxTool('ebook', '阅读', '阅读与停留统计'),
   ToolboxTool('timer', '时间', '日历、闹钟、倒计时、秒表'),
   // 显示名按用户要求改为「记忆」「上网」；稳定身份仍用 checkin/browser，
-  // 旧排序、最近使用、数据库与路由都不受影响。
+  // 旧排序、数据库与路由都不受影响。
   ToolboxTool('checkin', '记忆', '每日记录与分类'),
   ToolboxTool('browser', '上网', '网页、收藏与历史'),
   ToolboxTool('ledger', '记账', '收支、账户与模板'),
   // 计算：五个分页共用同一个纯计算层，不落库、不依赖其它工具。
   ToolboxTool('calc', '计算', '计算器、房贷、税率与换算'),
-  // 表格：自由表格与课程表共用一套单元格模型，数据存在自己的 table.db。
-  ToolboxTool('table', '表格', '课程表与自建表格'),
   // 音乐：本地音频导入、后台播放与可拖动悬浮窗；媒体库存在自己的 music.db。
   ToolboxTool('music', '音乐', '本地音乐与悬浮播放'),
 ];
 
-/// 根导航只记录已知工具入口，通知打开阅读器也归到阅读而不读书内容。
-String? toolboxToolForRoute(String? name) {
-  if (name == '/timer' || name == '/alarm-ring') return 'timer';
-  if (name?.startsWith('/ebook-reader/') == true) return 'ebook';
-  if (name == null || !name.startsWith('/tool/')) return null;
-  final String id = name.substring('/tool/'.length);
-  return toolboxTools.any((ToolboxTool tool) => tool.id == id) ? id : null;
-}
 // #endregion
 
 // #region 不可变设置与纯变换
 /// 系统、浅色、深色使用纯枚举，domain 不依赖 Flutter ThemeMode。
 enum ToolboxAppearance { system, light, dark }
 
-/// 首页各入口的排列方式；只决定怎么排，不影响顺序、最近使用和各功能页面。
+/// 首页各入口的排列方式；只决定怎么排，不影响入口顺序和各功能页面。
 enum ToolboxLayout {
   /// 每个工具一行：图标、名称、一行说明，基本一屏看全。
   list,
@@ -214,18 +204,16 @@ class ToolboxLauncher {
 
 /// 保存壳层设置，不聚合各功能数据，也不记录时间和访问次数。
 class ToolboxPreferences {
-  /// 构造时保证每个入口各出现一次；最近使用仅保留合法且去重的身份。
+  /// 构造时保证入口顺序只含合法工具，并为缺失的当前工具补齐位置。
   ToolboxPreferences({
     this.appearance = ToolboxAppearance.system,
     this.layout = ToolboxLayout.list,
     this.launcher = const ToolboxLauncher(),
     Iterable<String> order = const <String>[],
-    Iterable<String> recent = const <String>[],
     Iterable<String> shortcuts = const <String>[],
   }) : order = List<String>.unmodifiable(
          _normalize(order, appendMissing: true),
        ),
-       recent = List<String>.unmodifiable(_normalize(recent)),
        shortcuts = List<String>.unmodifiable(normalizeHomeShortcuts(shortcuts));
 
   /// 默认跟随系统，不影响阅读页独立的纸面主题。
@@ -240,9 +228,6 @@ class ToolboxPreferences {
   /// 固定全部入口的展示顺序，不能通过排序隐藏工具。
   final List<String> order;
 
-  /// 最近使用去重后按最新在前排列，最多就是全部工具的数量。
-  final List<String> recent;
-
   /// 用户自选的首页快捷动作身份；默认空表示不显示快捷区。
   final List<String> shortcuts;
 
@@ -252,27 +237,14 @@ class ToolboxPreferences {
     ToolboxLayout? layout,
     ToolboxLauncher? launcher,
     Iterable<String>? order,
-    Iterable<String>? recent,
     Iterable<String>? shortcuts,
   }) => ToolboxPreferences(
     appearance: appearance ?? this.appearance,
     layout: layout ?? this.layout,
     launcher: launcher ?? this.launcher,
     order: order ?? this.order,
-    recent: recent ?? this.recent,
     shortcuts: shortcuts ?? this.shortcuts,
   );
-
-  /// 不读时间，将该入口移到最近首位；已经在首位时返回原快照，避免同值写库。
-  ToolboxPreferences used(String id) {
-    if (recent.firstOrNull == id ||
-        !toolboxTools.any((ToolboxTool tool) => tool.id == id)) {
-      return this;
-    }
-    return copyWith(
-      recent: <String>[id, ...recent.where((String old) => old != id)],
-    );
-  }
 
   /// 明列版本和合法字段，后续新增工具可由归一化补齐而不重置已有排序。
   Map<String, Object?> toJson() => <String, Object?>{
@@ -281,17 +253,15 @@ class ToolboxPreferences {
     'layout': layout.name,
     'launcher': launcher.toJson(),
     'order': order,
-    'recent': recent,
     'shortcuts': shortcuts,
   };
 
   /// 持久化损坏明确抛错，不能静默覆盖无法解读的旧设置。
   factory ToolboxPreferences.fromJson(Map<String, Object?> json) {
-    if (json['version'] != 1 ||
-        json['order'] is! List ||
-        json['recent'] is! List) {
+    if (json['version'] != 1 || json['order'] is! List) {
       throw const FormatException('工具箱设置格式不支持');
     }
+    // 旧存档可能仍带 recent 使用记录；首页已不展示该功能，因此忽略旧键且保存时自然淘汰。
     final ToolboxAppearance appearance = switch (json['appearance']) {
       'system' => ToolboxAppearance.system,
       'light' => ToolboxAppearance.light,
@@ -324,13 +294,11 @@ class ToolboxPreferences {
       throw const FormatException('桌面图标设置格式不正确');
     }
     final List<dynamic> order = json['order'] as List<dynamic>;
-    final List<dynamic> recent = json['recent'] as List<dynamic>;
     // 快捷动作是后加字段：旧存档没有时用空列表，不替用户默认选择任何动作。
     final List<dynamic> shortcuts = json['shortcuts'] is List
         ? (json['shortcuts'] as List<dynamic>)
         : const <dynamic>[];
     if (order.any((dynamic id) => id is! String) ||
-        recent.any((dynamic id) => id is! String) ||
         shortcuts.any((dynamic id) => id is! String)) {
       throw const FormatException('工具入口身份格式不正确');
     }
@@ -339,7 +307,6 @@ class ToolboxPreferences {
       layout: layout,
       launcher: launcher,
       order: order.cast<String>(),
-      recent: recent.cast<String>(),
       shortcuts: shortcuts.cast<String>(),
     );
   }

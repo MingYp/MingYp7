@@ -17,6 +17,7 @@ import 'browser_database.dart';
 import 'browser_domain.dart';
 import 'browser_reader_domain.dart';
 import 'browser_element_block_domain.dart';
+import 'browser_local_html_uri.dart';
 import 'browser_tools_domain.dart';
 
 export 'browser_domain.dart';
@@ -375,7 +376,10 @@ class BrowserRepository {
       }
       if (expectedEpoch != await _readHistoryEpoch(txn)) return;
     }
-    final String address = _requireHttpUrl(url);
+    // 本地 HTML 收藏只在应用内用虚拟地址记录访问，绝不写入真实 file 路径。
+    final String address = isBrowserLocalHtmlUrl(url)
+        ? url.trim()
+        : _requireHttpUrl(url);
     await txn.insert('history', <String, Object?>{
       'url': address,
       'title': title,

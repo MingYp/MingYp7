@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/toolbox/toolbox_settings_page.dart
-// 职责：壳层主题、首页布局、桌面图标入口、全部入口排序与最近使用清理界面，不接触功能数据。
+// 职责：壳层主题、首页布局、桌面图标入口与全部入口排序界面，不接触功能数据。
 // 对外入口：ToolboxSettingsPage；调用方提供根应用持有的 ToolboxController。
 // 取舍：所有更改成功提交才展示，排序只移动入口，不提供隐藏或业务资料删除。
 //       每个分区是「小标题 + 一句说明 + 一张卡片」，卡片不带外边距，与标题、说明的左缘对齐；
@@ -27,34 +27,6 @@ class ToolboxSettingsPage extends StatelessWidget {
 
   // 分区之间的一段空白：比卡片内的行距大得多，一眼能看出上下是两组设置。
   static const double _sectionGap = 28;
-
-  // 仅请求确认入口记录清理，与笔记/财务等资料的删除严格分离。
-  Future<void> _clearRecent(BuildContext context) async {
-    final bool? confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('清空最近使用？'),
-        content: const Text('只清理首页的工具快捷入口记录，不删除任何笔记、书籍、打卡记录或账目，也不改变工具顺序。'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('清空入口记录'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-    final bool saved = await controller.clearRecent();
-    // 清空成功且页面仍在时提示；失败不误导说「已清空」。
-    if (saved && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('最近使用已清空，工具资料未改动。')));
-    }
-  }
 
   /// 设置页布局：分组设置项（外观、布局、桌面图标与名称等）。
   ///
@@ -272,7 +244,7 @@ class ToolboxSettingsPage extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: _sectionGap),
-                  // ── 最近使用：只记录工具名，不读内容 ──
+                  // ── 提醒与后台状态：只提供入口，不预读业务内容 ──
                   const AppSectionTitle('提醒与后台状态'),
                   Card(
                     margin: EdgeInsets.zero,
@@ -324,19 +296,6 @@ class ToolboxSettingsPage extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: _sectionGap),
-                  // 最近使用只记录入口，诊断不参与工具使用排序。
-                  const AppSectionTitle('最近使用'),
-                  const AppCaption('只记录打开过的工具名称，按最新在前去重；不读取资料内容、网址或金额。'),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    // 只剩没有最近记录或不可写时禁用：空的时候清空没有意义。
-                    onPressed: enabled && preferences.recent.isNotEmpty
-                        ? () => _clearRecent(context)
-                        : null,
-                    icon: const Icon(Icons.history),
-                    label: const Text('清空最近使用'),
                   ),
                   // 保存进行中：底部再来一条进度条（与顶部那条互补）。
                   if (controller.busy)

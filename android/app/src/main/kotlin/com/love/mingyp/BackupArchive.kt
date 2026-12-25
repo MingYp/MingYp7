@@ -32,10 +32,10 @@ internal object BackupArchive {
             bytes += length
         }
     }
-    // 白名单版本与Dart数据库迁移版本同步；低版本可升级，高版本必须拒绝恢复。
+    // 白名单版本与在用的 Dart 数据库迁移版本同步；表格工具已移除，不再纳入整包备份。
     val versions = linkedMapOf("notes.db" to 7, "ebook.db" to 8, "timer.db" to 12,
-        "checkin.db" to 14, "browser.db" to 5, "ledger.db" to 12, "calc.db" to 7,
-        "table.db" to 5, "music.db" to 1, "toolbox.db" to 1)
+        "checkin.db" to 14, "browser.db" to 6, "ledger.db" to 12, "calc.db" to 7,
+        "music.db" to 1, "toolbox.db" to 1)
     val keys = versions.keys.map { "databases/$it" } + listOf(
         "app_flutter/notes", "app_flutter/ebook", "app_flutter/browser", "app_flutter/music",
         "files/launcher", "files/music_covers",

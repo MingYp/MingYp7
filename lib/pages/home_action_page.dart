@@ -10,8 +10,6 @@ import '../features/checkin/checkin_repository.dart';
 import '../features/checkin/checkin_goals_page.dart';
 import '../features/ebook/ebook_repository.dart';
 import '../features/ebook/ebook_reader_page.dart';
-import '../features/table/table_repository.dart';
-import '../features/table/table_page.dart';
 import '../features/timer/timer_database.dart';
 import '../features/timer/timer_cycle_domain.dart';
 import '../features/timer/timer_page.dart';
@@ -19,7 +17,6 @@ import '../features/timer/timer_page.dart';
 /// 组合层只列可选择身份与名称，不把跨模块SQL或正文规则放进壳层持久化。
 Future<List<HomeShortcut>> loadHomeActionChoices() async {
   final goals = await CheckinRepository.listGoals();
-  final tables = await TableRepository.list();
   final db = await TimerDatabase.instance();
   final cycles = await db.query(
     'timer_cycle_presets',
@@ -36,15 +33,6 @@ Future<List<HomeShortcut>> loadHomeActionChoices() async {
         toolId: 'checkin',
         description: '填写数值并确认后才记录',
       ),
-    // 表格选择使用真实身份，即便重名也能区分。
-    for (final table in tables)
-      HomeShortcut(
-        id: 'table.open.${table.id}',
-        label: '打开：${table.name} · #${table.id}',
-        iconCodePoint: 0xe8f9,
-        toolId: 'table',
-        description: '原地打开最新存档，草稿恢复和保存方式不变',
-      ),
     // 计划是定义快照，选择与管理不创建运行会话。
     for (final cycle in cycles)
       HomeShortcut(
@@ -58,7 +46,7 @@ Future<List<HomeShortcut>> loadHomeActionChoices() async {
   ];
 }
 
-/// 点击后重新按身份解析目标，源对象删除时不悄悄跳到别的书、表或目标。
+/// 点击后重新按身份解析目标，源对象删除时不悄悄跳到别的书或目标。
 class HomeActionPage extends StatefulWidget {
   /// 只接收归一化动作身份，不接受外部页面对象或旧业务快照。
   const HomeActionPage({super.key, required this.actionId});
@@ -94,12 +82,9 @@ class _HomeActionPageState extends State<HomeActionPage> {
         page = ReaderPage(bookId: bookId);
       } else {
         final key = int.parse(id.split('.').last);
-        // 数值目标和表格由所属原页面重新读取，并只消费一次定位请求。
+        // 数值目标由所属原页面重新读取，并只消费一次定位请求。
         if (id.startsWith('goal.record.')) {
           page = CheckinGoalsPage(initialRecordGoalId: key);
-        } else if (id.startsWith('table.open.')) {
-          // 表格页保留列表作为返回落点，避免关闭草稿恢复后误退整个应用。
-          page = TablePage(initialSheetId: key);
         } else {
           // 其余已归一化动态身份只可能是循环计划，先取最新定义再交原开始表单确认。
           final db = await TimerDatabase.instance();

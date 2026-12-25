@@ -1,13 +1,12 @@
 // 职责：统一搜索的纯结果/分页协议；入口AppSearchSource、AppSearchHit、AppSearchBatch。
 // 取舍：跨模块只交换稳定身份和摘要，正文/编辑器状态不进入壳层长期存储。
 
-/// 枚举明确本次搜索范围；不搜索表格单元格、整本书正文或离线文章正文。
+/// 枚举明确本次搜索范围；不搜索整本书正文或离线文章正文。
 enum AppSearchSource {
   notes('笔记正文与标题'),
   books('书名'),
   annotations('批注引文与备注（区分大小写）'),
   calculations('重要计算单'),
-  tables('表格名称'),
   bookmarks('浏览收藏标题与网址'),
   offline('离线文章标题与网址'),
   ledgerEntries('记账流水'),

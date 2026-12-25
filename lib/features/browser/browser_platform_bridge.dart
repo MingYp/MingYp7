@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/browser/browser_platform_bridge.dart
-// 职责：浏览器主 WebView 的薄平台通道，连接原生查找、下载提示及手动浏览器外开。
+// 职责：浏览器主 WebView 的薄平台通道，连接原生查找、下载提示、手动浏览器外开与本地 HTML 加载。
 // 对外入口：BrowserPlatformBridge；仅由浏览器外壳持有，不读取数据库或其它功能。
 // 取舍：原生查找不会把关键词注入网站 JS；视图 ID＋会话号隔离异步回调，
 //       通道按实例分发，旧页面销毁不拆掉新的页面。下载只提示，不写文件。
@@ -102,6 +102,19 @@ class BrowserPlatformBridge {
   Future<void> stopLoading() async {
     _requireAttached();
     await _channel.invokeMethod<void>('stopLoading', _identity);
+  }
+
+  /// 将收藏的本地 HTML 写入当前标签的 WebView，并把虚拟地址同时作为地址与历史记录。
+  Future<void> loadLocalHtml({
+    required String baseUrl,
+    required String html,
+  }) async {
+    _requireAttached();
+    await _channel.invokeMethod<void>('loadLocalHtml', <String, Object?>{
+      ..._identity,
+      'baseUrl': baseUrl,
+      'html': html,
+    });
   }
 
   /// 只暂停或恢复本标签WebView，不调用会影响其他标签的全局pauseTimers。

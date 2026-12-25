@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'browser_page.dart' show BrowserTabPage, BrowserTabState;
 import 'browser_closed_tabs.dart';
 import 'browser_closed_tabs_page.dart';
+import 'browser_local_html_uri.dart';
 import 'browser_session_store.dart';
 
 /// 外部工具仍只传initialUrl，默认首页和无效网址行为由原单标签实现保留。
@@ -116,7 +117,7 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
         title: Text('恢复上次${_previous.length}个标签？'),
         content: SingleChildScrollView(
           child: Text(
-            '${_previous.map((tab) => '${tab.title}\n${tab.url}').join('\n\n')}\n\n重新加载网址，不恢复表单、滚动和返回栈。',
+            '${_previous.map((tab) => '${tab.title}\n${browserLocalHtmlDisplayLabel(tab.url)}').join('\n\n')}\n\n重新加载网址，不恢复表单、滚动和返回栈。',
           ),
         ),
         actions: [
@@ -572,13 +573,15 @@ class _TabsManagerState extends State<_TabsManager> {
               ),
               title: Text(
                 tab.title.isEmpty
-                    ? (tab.url.isEmpty ? '新标签' : tab.url)
+                    ? (tab.url.isEmpty
+                          ? '新标签'
+                          : browserLocalHtmlDisplayLabel(tab.url))
                     : tab.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                tab.url,
+                browserLocalHtmlDisplayLabel(tab.url),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),

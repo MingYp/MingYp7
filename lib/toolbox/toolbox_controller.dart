@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // 职责：主应用壳设置加载、串行提交与失败提示，供首页和设置页共用同一快照。
-// 对外入口：ToolboxController.initialize / setAppearance / setLayout / setLauncher / reorder / recordUse / clearRecent / setShortcuts。
-// 取舍：提交成功才发布主题/布局/图标/顺序，失败保持原状态；导航记录失败不阻断工具使用。
+// 对外入口：ToolboxController.initialize / setAppearance / setLayout / setLauncher / reorder / setShortcuts。
+// 取舍：提交成功才发布主题/布局/图标/顺序，失败保持原状态；导航不依赖设置写入。
 // ─────────────────────────────────────────────────────────────
 
 import 'package:flutter/foundation.dart';
@@ -37,7 +37,7 @@ class ToolboxController extends ChangeNotifier {
   /// 真正从仓库读取壳设置；失败不抛错，只返回 false 让调用方能重试。
   ///
   /// 读取期间若控制器已被销毁，直接放弃且不通知；
-  /// 成功时把偏好交给监听者（主题、排序、最近使用等）。
+  /// 成功时把偏好交给监听者（主题、排序、快捷动作等）。
   Future<bool> _load() async {
     try {
       final ToolboxPreferences saved = await ToolboxRepository.read();
@@ -63,7 +63,7 @@ class ToolboxController extends ChangeNotifier {
     (ToolboxPreferences state) => state.copyWith(appearance: appearance),
   );
 
-  /// 首页布局保存成功才生效；只改排列方式，不动入口顺序和最近使用记录。
+  /// 首页布局保存成功才生效；只改排列方式，不动入口顺序。
   Future<bool> setLayout(ToolboxLayout layout) =>
       _commit((ToolboxPreferences state) => state.copyWith(layout: layout));
 
@@ -79,15 +79,6 @@ class ToolboxController extends ChangeNotifier {
     );
   }
 
-  /// 根导航只传入口身份，最近使用不收集内容、网址、金额或时间。
-  Future<bool> recordUse(String id) =>
-      _commit((ToolboxPreferences state) => state.used(id));
-
-  /// 只清入口使用顺序，不清各模块记录或文件，也不改变入口排序。
-  Future<bool> clearRecent() => _commit(
-    (ToolboxPreferences state) => state.copyWith(recent: const <String>[]),
-  );
-
   /// 更新首页自选快捷动作；只有保存成功才在首页显示新选择。
   Future<bool> setShortcuts(Iterable<String> ids) {
     // 复制并归一化由 domain 完成，控制器不决定哪些动作合法。
@@ -100,13 +91,13 @@ class ToolboxController extends ChangeNotifier {
   Future<bool> _commit(
     ToolboxPreferences Function(ToolboxPreferences) transform,
   ) {
-    // 根导航和设置可能连续触发，按实际事件顺序变换最新快照，避免丢掉另一字段。
+    // 设置页和快捷动作可能连续提交，按实际事件顺序变换最新快照，避免丢掉另一字段。
     final Future<bool> operation = _queue.then((_) async {
       if (_disposed || !await initialize() || _disposed) return false;
       bool publish = false;
       try {
         final ToolboxPreferences next = transform(_preferences);
-        // 必须在队列内用最新快照比较，避免快速切换工具时跳过真正的顺序变化。
+        // 必须在队列内用最新快照比较，避免快速连续操作时跳过真正的变化。
         if (identical(next, _preferences) && _error == null) return true;
         _busy = true;
         publish = true;

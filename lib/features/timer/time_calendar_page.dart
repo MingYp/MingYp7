@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // 职责：公历月视图（含农历与节日）、选日与当日已有闹钟计划，提供切月、跳转日期和回今天的入口。
 // 对外入口：TimeCalendarPage，嵌入时间模块，不接入系统日历或日程提醒。
-// 取舍：闹钟只读快照，记忆复用所属模块组件和表单；不调用第二套调度或权限操作。
+// 取舍：闹钟只读快照，记忆复用所属模块组件和表单；日历不提供课程表入口。
 //       日期格与详情来自同一份投影，控制器忙或系统权限不足不冒充提醒已经送达。
 //       农历与节日由 lunar_domain 纯查表得出，只在格子里加一行短标签，不展开成日程。
 // ─────────────────────────────────────────────────────────────
@@ -17,14 +17,10 @@ import 'alarm_domain.dart';
 import 'alarm_repository.dart';
 import '../lunar/lunar_domain.dart';
 import 'huangli_card.dart';
-import 'teaching_week_domain.dart';
 import 'time_calendar_domain.dart';
 import 'timer_prefs.dart';
 import 'timer_holiday_domain.dart';
 import 'weather_service.dart';
-import '../table/table_domain.dart';
-import '../table/table_repository.dart';
-import '../table/table_today_domain.dart';
 import '../checkin/checkin_calendar_section.dart';
 import '../checkin/checkin_month_marks.dart';
 import '../checkin/checkin_calendar_domain.dart';
@@ -69,10 +65,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   bool _queued = false;
   String? _error;
   int _memoryRevision = 0;
-  // 教学周设置的开学日期（第 1 教学周第一天）；为 null 表示尚未设置。
-  DateTime? _semesterStart;
-  // 课程表只读快照：日历选中日据此显示当天课程，不修改任何表格数据。
-  List<TableDoc> _tableDocs = const <TableDoc>[];
   WeatherPlace? _weatherPlace;
   List<WeatherDay> _weatherDays = const <WeatherDay>[];
   // 单独缓存逐小时数据，让展开详情无需再次触发网络请求。
@@ -230,8 +222,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     WidgetsBinding.instance.addObserver(this);
     _alarms.addListener(_alarmChanged);
     unawaited(_readPlans());
-    unawaited(_loadSemesterStart());
-    unawaited(_loadTables());
     unawaited(_loadWeather());
     // 午夜、过期或系统改时只改变显示；定时回调不碰数据库和系统提醒。
     _dateTicker = Timer.periodic(const Duration(seconds: 20), (_) {
@@ -246,92 +236,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     });
   }
 
-  /// 读取全部课程表快照（只读）；失败时保持空列表，不阻断日历其他内容。
-  Future<void> _loadTables() async {
-    try {
-      // 课程表读不到只影响「当天课程」区块，不应影响闹钟/农历显示
-      final List<TableDoc> docs = await TableRepository.list();
-      // 读取期间页面可能已关闭，此时不再更新 State。
-      if (!mounted) return;
-      setState(() => _tableDocs = docs); // 发布课程表快照，触发当天课程区块刷新
-    } catch (_) {
-      // 表格模块异常时保持原快照，不向日历页面抛错。
-    }
-  }
-
-  /// 读取本机保存的教学周开学日期；读取失败不阻塞日历显示，保持未设置状态。
-  Future<void> _loadSemesterStart() async {
-    // 偏好读取失败不影响农历与闹钟计划，教学周入口保持未设置状态。
-    try {
-      final String? raw = await TimerPrefsRepository.read('semester_start');
-      // 读取期间页面可能已关闭，此时不再更新 State。
-      if (!mounted) return;
-      DateTime? start;
-      // 有保存值时严格解析日期，损坏内容按未设置处理而不是抛异常。
-      if (raw != null && raw.isNotEmpty) {
-        // 日期文本损坏时按未设置处理，不让日历打不开。
-        try {
-          start = parseDateKey(raw);
-          // 解析失败时把开学日期保持为空，页面回到未设置入口。
-        } on FormatException {
-          start = null;
-        }
-      }
-      // 解析成功后写入开学日期，触发月历与详情重新显示教学周。
-      setState(() => _semesterStart = start);
-    } catch (_) {
-      // 偏好读取失败不影响农历与闹钟计划，教学周入口保持未设置状态。
-    }
-  }
-
-  /// 让用户选择第 1 教学周的第一天并保存到偏好；保存失败时保留原设置。
-  Future<void> _editSemesterStart() async {
-    final DateTime? picked = await showDatePicker(
-      context: context,
-      initialDate: _semesterStart ?? DateTime.now(),
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-    );
-    // 用户取消选择时保留原开学日期。
-    if (picked == null || !mounted) return;
-    final DateTime start = DateTime(picked.year, picked.month, picked.day);
-    // 保存失败时保留原设置并提示用户稍后重试。
-    try {
-      await TimerPrefsRepository.write('semester_start', dateKey(start));
-      // 写入期间页面可能已关闭，此时不再更新 State。
-      if (!mounted) return;
-      // 写入成功后更新开学日期并刷新教学周显示。
-      setState(() => _semesterStart = start);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已设置教学周：${dateKey(start)} 为第 1 周第一天')),
-      );
-    } catch (_) {
-      // 保存失败时保留原设置并提示用户稍后重试。
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('保存开学日期失败，请稍后重试')));
-    }
-  }
-
-  /// 清除教学周设置，不再显示第几周；清除失败时保留原设置并提示。
-  Future<void> _clearSemesterStart() async {
-    // 清除失败时保留原设置并提示用户稍后重试。
-    try {
-      await TimerPrefsRepository.remove('semester_start');
-      // 清除期间页面可能已关闭，此时不再更新 State。
-      if (!mounted) return;
-      // 清除成功后移除开学日期，教学周入口回到未设置状态。
-      setState(() => _semesterStart = null);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已清除教学周设置')));
-    } catch (_) {
-      // 清除失败时保留原设置并提示用户稍后重试。
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('清除教学周设置失败，请稍后重试')));
-    }
-  }
-
   /// 从别的标签切回日历时重新读一次计划。
   ///
   /// 用户在闹钟页可能刚改过设置，不重读会显示旧计划。
@@ -339,10 +243,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   void didUpdateWidget(covariant TimeCalendarPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active) {
-      // 仅从非激活切换到激活时重读计划与课表
+      // 仅从非激活切换到激活时重读计划，避免显示用户刚修改前的旧闹钟。
       unawaited(_readPlans());
-      // 回到日历标签时重读课程表，避免在表格页修改课表后日历仍显示旧课程。
-      unawaited(_loadTables());
     }
   }
 
@@ -350,10 +252,8 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && widget.active) {
-      // 回到前台且日历激活时刷新数据
+      // 回到前台且日历激活时刷新闹钟计划，让系统改时或外部修改及时反映。
       unawaited(_readPlans());
-      // 应用回到前台时刷新课程表快照，保证当天课程与开学日期变化及时反映。
-      unawaited(_loadTables());
     }
   }
 
@@ -621,35 +521,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               '今天 ${dateKey(today)}：$todayStatus。$legalHolidayYearNote',
               style: theme.textTheme.bodySmall,
             ),
-            // 教学周设置与显示：未设置时给出入口，设置后按所选日期显示第几周。
-            if (_semesterStart == null)
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  onPressed: _editSemesterStart,
-                  icon: const Icon(Icons.date_range_outlined, size: 18),
-                  label: const Text('设置教学周'),
-                ),
-              )
-            else
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '所选日期：${teachingWeekLabel(teachingWeekOf(semesterStart: _semesterStart!, date: _selected))}（开学 ${dateKey(_semesterStart!)}）',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _editSemesterStart,
-                    child: const Text('修改'),
-                  ),
-                  TextButton(
-                    onPressed: _clearSemesterStart,
-                    child: const Text('清除'),
-                  ),
-                ],
-              ),
             const SizedBox(height: 8),
             // 星期表头：固定周一到周日七列，与下面的日期网格对齐。
             Row(
@@ -725,7 +596,7 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     ],
   );
 
-  /// 构建选中日期详情卡：农历与节日、法定节假日、黄历、当天课程、闹钟计划与读取错误。
+  /// 构建选中日期详情卡：农历与节日、法定节假日、黄历、闹钟计划与读取错误。
   ///
   /// 空日、读取失败和权限风险都如实提示，不把已保存的计划误报成已经响铃。
   Widget _buildDay(List<CalendarAlarmPlan> plans) {
@@ -733,9 +604,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
     // 选中日的农历全称 + 节日/节气，读屏与详情都能看到完整说法。
     final LunarDate? lunar = toLunar(_selected);
     final DayHolidayInfo? selectedHoliday = holidayOn(_selected);
-    // 所选日期当天各课程表的课程分组：按教学周、单双周与星期列计算。
-    final List<({TableDoc doc, List<TodayScheduleEntry> entries})>
-    selectedCourses = todayScheduleGroups(_tableDocs, _selected);
     final List<String> tags = <String>[
       if (lunar?.festival != null) lunar!.festival!, // 有农历节日才加入标签
       if (lunar?.solarTerm != null) lunar!.solarTerm!, // 有节气时追加节气标签
@@ -785,28 +653,6 @@ class _TimeCalendarPageState extends State<TimeCalendarPage>
               ),
             // 选中日的传统黄历：只读展示宜忌、冲煞、值神等，不写提醒也不影响闹钟计划。
             HuangliCard(date: _selected),
-            // 所选日期当天课程：按课程表分组展示节次、课程名与地点；不写表不建提醒。
-            const SizedBox(height: 6),
-            Text('当天课程', style: theme.textTheme.titleSmall),
-            if (selectedCourses.isEmpty) // 当天没有课程时给出明确空态
-              Text(
-                '所选日期没有课（可能是当天没有课程、尚未设置开学日期或还没有课程表）。',
-                style: theme.textTheme.bodySmall,
-              )
-            else
-              // 逐张有课的课程表列出当天课程与所在教学周。
-              for (final ({TableDoc doc, List<TodayScheduleEntry> entries})
-                  group
-                  in selectedCourses)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    '${group.doc.name}'
-                    '${scheduleWeekOf(group.doc, _selected) == null ? '' : '（第 ${scheduleWeekOf(group.doc, _selected)} 周）'}'
-                    '：${group.entries.map((TodayScheduleEntry e) => '${e.periodLabel} ${e.name}${e.location.isEmpty ? '' : '（${e.location}）'}').join('、')}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ),
             if (_error != null) // 读取失败时显示错误原因，保留上次计划快照
               Text(
                 _snapshot == null ? _error! : '以下为上次读取的计划，可能已变化。$_error',

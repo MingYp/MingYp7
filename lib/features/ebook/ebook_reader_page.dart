@@ -87,7 +87,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   bool _fullscreen = true,
       _coverExitScheduled = false,
       _leaving = false,
-      _allowPop = false;
+      _allowPop = false,
+      _exitTransition = false;
   // 全屏下工具栏是否浮出；默认隐藏，点屏幕中间切换。
   bool _chrome = false;
   // 单击判定用：按下位置与时刻，移动或超时就当作滑动/长按，不切换工具栏。
@@ -364,7 +365,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     // 不暂停/停止后台TTS；只有有效reader lease的最后位置才排队写入。
     unawaited(_savePosition());
     unawaited(EbookRepository.flushProgress());
-    unawaited(_restoreSystemBars());
+    // 只有主动退出才延后恢复；路由直接移除时这里仍立即还原系统栏，避免留给后页。
+    if (!_exitTransition) unawaited(_restoreSystemBars());
     super.dispose();
   }
 
@@ -393,10 +395,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   /// 恢复普通系统栏（非沉浸式）。
   ///
-  /// 退出阅读页时必须调用：否则横屏或隐藏的系统栏会留给后面的工具页。
+  /// 主动退出时由路由转场完成后再调用，避免先退出全屏导致页面卡一下；
+  /// 路由直接移除时仍立即恢复，避免隐藏的系统栏留给后面的工具页。
   /// 失败只记日志——系统栏没恢复不该阻断用户返回。
   Future<void> _restoreSystemBars() async {
     try {
+      // 恢复系统栏可能触发一次原生布局，放到返回动画完成后不打断当前页的整页滑动。
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     } catch (error) {
       debugPrint('电子书恢复系统栏失败：$error');
@@ -1688,7 +1692,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     return true;
   }
 
-  /// 安全退出阅读页：停计时 → 存位置 → 刷进度 → 必要时询问用户 → 恢复系统栏 → 关闭。
+  /// 安全退出阅读页：停计时 → 存位置 → 刷进度 → 必要时询问用户 → 关闭 → 转场后恢复系统栏。
   ///
   /// 为什么这么啰嗦：退出是唯一可能丢进度的时刻。每一步之间都复核路由，
   /// 且位置保存失败时明确询问「取消退出重试」还是「仍然退出」，
@@ -1740,14 +1744,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         return;
       }
     }
-    // 真正关闭前恢复系统栏，否则沉浸式会留给后面的页面。
-    await _restoreSystemBars();
-    if (!mounted || !_continueExit(readerRoute)) return;
+    // 先关闭并完成整页右滑，再恢复系统栏；否则当前页会在转场前退出全屏，看起来卡顿。
+    _exitTransition = true;
     // 允许 PopScope 放行，并在帧后执行真正的关闭。
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_continueExit(readerRoute)) return;
       Navigator.of(context).pop();
+      // completed 在退场动画结束、路由从栈移除后才完成；此时恢复普通栏位不会打断返回动画。
+      unawaited(readerRoute!.completed.then((_) => _restoreSystemBars()));
     });
   }
   // #endregion
@@ -1766,9 +1771,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _pauseAuto();
       _reading?.setVisible(false);
     }
-    // 被覆盖时若还开着全屏，排一帧后退出全屏（不能在建树过程中直接改状态）。
+    // 被弹窗或子页盖住时才退出全屏；正常返回转场中保持沉浸，不能提前露出普通栏位。
     // 用 _coverExitScheduled 防重入，避免同一帧排多次。
-    if (!routeVisible && _fullscreen && !_coverExitScheduled) {
+    if (!routeVisible &&
+        !_exitTransition &&
+        _fullscreen &&
+        !_coverExitScheduled) {
       _coverExitScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _coverExitScheduled = false;

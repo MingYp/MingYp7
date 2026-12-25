@@ -1,5 +1,5 @@
 /*
- * 职责：浏览器按需使用的 Android 小桥，只接页内查找、下载提示、手动系统浏览器与网页长截图。
+ * 职责：浏览器按需使用的 Android 小桥，只接页内查找、下载提示、手动系统浏览器、网页长截图与本地收藏 HTML 加载。
  * 对外入口：主引擎注册本 FlutterPlugin；Dart 经 com.love.mingyp/browser_platform 调用。
  * 取舍：通过 WebView 插件公开 ExternalApi 取得指定实例，不反射、不改依赖源码；
  *       查找词交给原生 WebView 而不是网页 JavaScript，下载只通知、不保存文件。
@@ -136,6 +136,18 @@ class BrowserPlatformPlugin : FlutterPlugin, ActivityAware, MethodChannel.Method
                 "stopLoading" -> {
                     // Flutter 通用控制器未暴露停止入口，直接停止本会话对应的原生 WebView。
                     requireView(number(call, "id"), number(call, "session")).view.get()?.stopLoading()
+                    result.success(null)
+                }
+                // 本地 HTML 由原标签自己的 WebView 加载，历史地址也使用同一虚拟地址。
+                "loadLocalHtml" -> {
+                    val view = requireView(number(call, "id"), number(call, "session")).view.get()
+                        ?: error("网页视图已经释放。")
+                    val baseUrl = call.argument<String>("baseUrl") ?: error("本地 HTML 地址为空")
+                    val html = call.argument<String>("html") ?: error("本地 HTML 正文为空")
+                    // 只允许本应用生成的地址，原生桥不接受任意网络或真实文件路径。
+                    require(baseUrl.startsWith("mingyp-local-html://html/")) { "本地 HTML 地址无效" }
+                    // 历史地址也用虚拟地址，前进后退可回到同一份收藏而不是 about:blank。
+                    view.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", baseUrl)
                     result.success(null)
                 }
                 // 标签隐藏时暂停自己的媒体与视图，切回不重新加载或清理网页状态。

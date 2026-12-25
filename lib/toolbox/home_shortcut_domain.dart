@@ -86,7 +86,7 @@ HomeShortcut? homeShortcutForId(String id) {
   final fixed = homeShortcuts.where((item) => item.id == id).firstOrNull;
   // 固定动作直接复用目录，不重新解释为动态业务ID。
   if (fixed != null) return fixed;
-  final match = RegExp(r'^(goal.record|table.open|cycle.use)\.([1-9][0-9]*)$')
+  final match = RegExp(r'^(goal.record|cycle.use)\.([1-9][0-9]*)$')
       .firstMatch(id);
   // 无法识别或超出本地整数范围的身份不进入可执行入口。
   if (match == null || int.tryParse(match.group(2)!) == null) return null;
@@ -99,14 +99,6 @@ HomeShortcut? homeShortcutForId(String id) {
       iconCodePoint: 0xe145,
       toolId: 'checkin',
       description: '直接填写此数值目标的新记录，提交后才计入',
-    ),
-    // 指定表格仍读取最新存档，草稿恢复及手动保存规则与原入口相同。
-    'table.open' => HomeShortcut(
-      id: id,
-      label: '表格 #$key',
-      iconCodePoint: 0xe8f9,
-      toolId: 'table',
-      description: '直接打开指定表格，编辑仍需手动保存',
     ),
     // 循环计划只预填确认，不因点击快捷入口立即启动后台计时。
     _ => HomeShortcut(

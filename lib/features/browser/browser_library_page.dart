@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：管理收藏、单层文件夹和历史，并明确选择 HTML 书签预览导入或导出。
+// 职责：管理网页收藏、本地 HTML、单层文件夹和历史，并明确选择 HTML 书签预览导入或导出。
 // 对外入口：BrowserLibrarySection、showBrowserLibrary()；选中网址返回给调用页。
 // 取舍：只依赖本模块的纯模型与仓库；表单独立持有输入，列表用请求代数
 //       丢弃过期读取，提交与刷新分开报告，避免把已落库的操作误说成失败。
@@ -19,6 +19,9 @@ import 'browser_bookmark_export.dart';
 import 'browser_bookmark_import.dart';
 import 'browser_bookmark_import_flow.dart';
 import 'browser_domain.dart';
+import 'browser_local_html_import_flow.dart';
+import 'browser_local_html_store.dart';
+import 'browser_local_html_uri.dart';
 import 'browser_repository.dart' show BrowserRepository;
 import 'browser_script_page.dart' show BrowserScriptPage;
 import 'browser_script_store.dart' show BrowserScriptStore, siteKeyOfUrl;
@@ -50,8 +53,8 @@ Future<String?> showBrowserLibrary({
   );
 }
 
-// 菜单将两种文件操作合在一个入口，避免窄屏标题被两个图标挤没。
-enum _BookmarkTransfer { importHtml, exportHtml }
+// 菜单把网页书签导入、本地 HTML 导入和书签导出合在一个入口，避免窄屏标题被多个图标挤没。
+enum _BookmarkTransfer { importLocalHtml, importBookmarksHtml, exportHtml }
 
 // ── 页面状态：分类保存搜索输入，切换页签不会丢失用户的搜索条件 ────────
 
@@ -90,6 +93,8 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
 
   // 收藏与文件夹一起发布快照，避免筛选器与编辑表单看到不一致的文件夹。
   List<BookmarkItem> _bookmarks = const <BookmarkItem>[];
+  // 本地 HTML 不归属手动文件夹；所有视图与默认收藏视图里按名称参与搜索与展示。
+  List<BrowserLocalHtmlDocument> _localHtml = const <BrowserLocalHtmlDocument>[];
   List<BookmarkFolder> _folders = const <BookmarkFolder>[];
   int? _selectedFolderId;
   bool _unfiledOnly = false;
@@ -224,6 +229,10 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
             folderId: folderId,
             unfiledOnly: unfiledOnly,
           );
+      // 本地 HTML 没有手动文件夹归属，所以只在全部收藏和默认收藏视图按名称搜索。
+      final List<BrowserLocalHtmlDocument> localHtml = folderId == null
+          ? await BrowserLocalHtmlStore.list(query: query)
+          : const <BrowserLocalHtmlDocument>[];
       Set<String> scriptSites = <String>{};
       bool scriptsKnown = false;
       // 脚本标记读取失败不妨碍收藏浏览，也不把未知状态显示成未设置。
@@ -239,6 +248,7 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
       setState(() {
         _folders = List<BookmarkFolder>.unmodifiable(folders);
         _bookmarks = List<BookmarkItem>.unmodifiable(bookmarks);
+        _localHtml = localHtml;
         _scriptSites = scriptSites;
         _scriptSitesKnown = scriptsKnown;
         _selectedFolderId = folderId;
@@ -982,6 +992,86 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
     }
   }
 
+  /// 导入一个本地 HTML 到收藏：选文件 → 写入私有副本与索引 → 回到收藏列表。
+  ///
+  /// 导入成功后清掉可能遮住新文件的搜索或文件夹条件并切到收藏页签，
+  /// 让用户立刻能看到并点击刚导入的文件；取消或失败不改动列表和原有收藏。
+  Future<void> _importLocalHtml() async {
+    // 页面已离开或收藏在当前快照下不可写时不打开文件选择器。
+    if (!mounted || !_canWriteCatalog) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _operationBusy = true);
+    bool committed = false;
+    try {
+      final selected = await pickBrowserLocalHtmlFile();
+      // 用户在系统面板取消时安静结束，不写库也不冒报错误。
+      if (!mounted || selected == null) return;
+      final BrowserLocalHtmlDocument document =
+          await BrowserLocalHtmlStore.importHtml(
+            fileName: selected.name,
+            bytes: selected.bytes,
+          );
+      committed = true;
+      // 文件已保存但页面恰好关闭时不再操作已销毁的页签或提示组件。
+      if (!mounted) return;
+      _bookmarkSearch.clear();
+      setState(() {
+        _section = BrowserLibrarySection.bookmarks;
+        _selectedFolderId = null;
+        _unfiledOnly = false;
+      });
+      // 同步页签指示器到收藏页；本地 HTML 不挂文件夹，清除筛选后可立即看到。
+      DefaultTabController.of(
+        context,
+      ).animateTo(BrowserLibrarySection.bookmarks.index);
+      final bool refreshed = await _refreshCatalog();
+      _showMessage(
+        refreshed
+            ? '已导入本地 HTML“${document.name}”，点击即可打开。'
+            : '本地 HTML 已导入，但收藏列表刷新失败，请重试刷新。',
+      );
+    } catch (error) {
+      // 副本与索引都成功时只可能是后续刷新或界面失败，不能诱导用户重复导入。
+      _showMessage(
+        committed
+            ? '本地 HTML 已导入，但列表刷新失败，请重试刷新。'
+            : '本地 HTML 导入未完成：${_readableError(error)}',
+      );
+    } finally {
+      // 无论成功、取消或异常都释放统一操作锁，避免收藏页一直禁用。
+      if (mounted) setState(() => _operationBusy = false);
+    }
+  }
+
+  /// 把本地 HTML 作为网页地址交回主浏览器，沿用原标签、地址栏、工具栏与页面能力。
+  void _openLocalHtml(BrowserLocalHtmlDocument document) {
+    FocusScope.of(context).unfocus();
+    // 收藏管理路由只交回网址，由原上网标签调用原加载入口，不能另起简化查看器。
+    _openUrl(
+      browserLocalHtmlUri(
+        document.id,
+        name: document.name,
+      ).toString(),
+    );
+  }
+
+  /// 确认后删除选中的本地 HTML 收藏；只清理应用副本，不碰手机里的原文件。
+  Future<void> _deleteLocalHtml(BrowserLocalHtmlDocument document) async {
+    // 收藏读取失败或另一写入未结束时不允许发起删除。
+    if (!_canWriteCatalog) return;
+    await _runMutationDialog(
+      builder: (_) => _ConfirmMutationDialog(
+        title: '删除本地 HTML？',
+        message:
+            '将从收藏中删除“${document.name}”及本应用保存的私有副本。'
+            '手机里的原 HTML 文件不会被删除，此操作不可撤销。',
+        confirmLabel: '删除本地 HTML',
+        onConfirm: () => BrowserLocalHtmlStore.delete(document),
+      ),
+      successMessage: '本地 HTML 已从收藏移除',
+    );
+  }
+
   // 导出与写操作共用页面锁，避免系统保存器期间关闭页面或重复打开多个保存请求。
   /// 把全部书签导出成一个 HTML 文件。
   ///
@@ -1122,16 +1212,18 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
                     : () => unawaited(_refreshCurrent()),
                 icon: const Icon(Icons.refresh),
               ),
-              // 导入导出只在收藏与文件夹页签出现：历史页签导出书签没有意义。
+              // 文件菜单只在收藏与文件夹页签出现：历史页导入本地收藏没有意义。
               if (_section != BrowserLibrarySection.history)
                 PopupMenuButton<_BookmarkTransfer>(
-                  // 导入预览和导出均不受当前筛选影响，但目录读取失败时仍禁止写库。
-                  tooltip: '书签导入与导出',
+                  // 网页书签和本地 HTML 都可导入，导出不受当前筛选影响，读取失败时禁止写库。
+                  tooltip: '导入导出收藏与书签',
                   enabled: !_operationBusy,
                   icon: const Icon(Icons.import_export),
                   onSelected: (_BookmarkTransfer action) {
                     switch (action) {
-                      case _BookmarkTransfer.importHtml:
+                      case _BookmarkTransfer.importLocalHtml:
+                        unawaited(_importLocalHtml());
+                      case _BookmarkTransfer.importBookmarksHtml:
                         unawaited(_importBookmarks());
                       case _BookmarkTransfer.exportHtml:
                         unawaited(_exportAllBookmarks());
@@ -1141,8 +1233,14 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
                     PopupMenuItem<_BookmarkTransfer>(
                       // 导入会写库，收藏列表读取失败时不给入口。
                       enabled: _canWriteCatalog,
-                      value: _BookmarkTransfer.importHtml,
-                      child: const Text('导入 HTML 书签'),
+                      value: _BookmarkTransfer.importLocalHtml,
+                      child: const Text('导入本地 HTML 到收藏'),
+                    ),
+                    PopupMenuItem<_BookmarkTransfer>(
+                      // 浏览器导出的 Netscape 书签也写库，沿用同一可写边界。
+                      enabled: _canWriteCatalog,
+                      value: _BookmarkTransfer.importBookmarksHtml,
+                      child: const Text('导入浏览器书签 HTML'),
                     ),
                     const PopupMenuItem<_BookmarkTransfer>(
                       // 导出只读不写，因此不要求收藏可写。
@@ -1150,6 +1248,15 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
                       child: Text('导出全部书签 HTML'),
                     ),
                   ],
+                ),
+              // 收藏页直接露出本地文件导入按钮，用户不必先寻找综合导入导出菜单。
+              if (_section == BrowserLibrarySection.bookmarks)
+                IconButton(
+                  tooltip: '导入本地 HTML 到收藏',
+                  onPressed: _canWriteCatalog
+                      ? () => unawaited(_importLocalHtml())
+                      : null,
+                  icon: const Icon(Icons.upload_file),
                 ),
               // 收藏页签：新增收藏。
               if (_section == BrowserLibrarySection.bookmarks)
@@ -1240,7 +1347,7 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
   Widget _buildSearch() {
     // 提示文案随页签变化，让用户知道搜的是网址标题还是文件夹名。
     final String hint = switch (_section) {
-      BrowserLibrarySection.bookmarks => '搜索收藏的网址或标题',
+      BrowserLibrarySection.bookmarks => '搜索收藏的网址、标题或本地 HTML 文件名',
       BrowserLibrarySection.history => '搜索全库历史的网址或标题',
       BrowserLibrarySection.folders => '搜索文件夹名称',
     };
@@ -1349,17 +1456,23 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
               ),
         ),
         Expanded(
-          // 收藏列表：第 0 项是加载计数头，之后是空态或一条条收藏。
+          // 收藏列表：第 0 项是加载计数头，之后先列本地 HTML，再列网页收藏。
           child: ListView.builder(
             key: const PageStorageKey<String>('browser-library-bookmarks'),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            itemCount: _bookmarks.isEmpty ? 2 : _bookmarks.length + 1,
+            itemCount: _bookmarks.isEmpty && _localHtml.isEmpty
+                ? 2
+                : _localHtml.length + _bookmarks.length + 1,
             itemBuilder: (BuildContext context, int index) {
               if (index == 0) {
-                // 头部说明已加载条数，让用户知道列表是否还在继续。
-                return _catalogHeader('列表已加载 ${_bookmarks.length} 条收藏');
+                // 本地 HTML 与网页收藏分开计数，让用户知道列表里两类内容各有多少。
+                return _catalogHeader(
+                  _localHtml.isEmpty
+                      ? '列表已加载 ${_bookmarks.length} 条收藏'
+                      : '列表已加载 ${_bookmarks.length} 条网页收藏和 ${_localHtml.length} 个本地 HTML',
+                );
               }
-              if (_bookmarks.isEmpty) {
+              if (_bookmarks.isEmpty && _localHtml.isEmpty) {
                 // 加载中或读取失败时先让位给专门的状态条，不重复显示空态。
                 if (_catalogLoading || _catalogError != null) {
                   return const SizedBox.shrink();
@@ -1371,7 +1484,9 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
                     _unfiledOnly;
                 return _LibraryEmptyState(
                   icon: filtering ? Icons.search_off : Icons.bookmarks_outlined,
-                  message: filtering ? '当前搜索或文件夹下没有收藏' : '还没有收藏的网页',
+                  message: filtering
+                      ? '当前搜索或文件夹下没有收藏'
+                      : '还没有收藏的网页或本地 HTML',
                   actionLabel: filtering ? '清除筛选' : '新增收藏',
                   onAction: filtering
                       ? (_operationBusy ? null : _clearBookmarkFilters)
@@ -1380,7 +1495,12 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
                             : null),
                 );
               }
-              final BookmarkItem item = _bookmarks[index - 1];
+              // 本地 HTML 排在最前，不占用文件夹位置；其余下标再对应网页收藏。
+              if (index <= _localHtml.length) {
+                return _localHtmlTile(_localHtml[index - 1]);
+              }
+              final BookmarkItem item =
+                  _bookmarks[index - _localHtml.length - 1];
               return Column(
                 children: <Widget>[
                   ListTile(
@@ -1459,6 +1579,47 @@ class _BrowserLibraryPageState extends State<_BrowserLibraryPage> {
             },
           ),
         ),
+      ],
+    );
+  }
+
+  /// 本地 HTML 收藏行：整行交回主浏览器打开，尾部按钮单独确认删除。
+  Widget _localHtmlTile(BrowserLocalHtmlDocument document) {
+    final ThemeData theme = Theme.of(context);
+    final bool canOpen = !_operationBusy && !_catalogLoading;
+    return Column(
+      children: <Widget>[
+        ListTile(
+          leading: Icon(
+            Icons.description_outlined,
+            color: theme.colorScheme.primary,
+          ),
+          title: Text(
+            document.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            '本地 HTML · ${_localHtmlSize(document.byteSize)} · '
+            '导入于 ${browserDayKey(document.importedAt.toLocal())}\n'
+            '仅保存在本机，点击直接打开',
+          ),
+          isThreeLine: true,
+          // 读取快照或提交期间不启动主浏览器加载，防止切走路由改变当前写入边界。
+          onTap: canOpen
+              ? () => _openLocalHtml(document)
+              : null,
+          trailing: IconButton(
+            tooltip: '删除本地 HTML',
+            // 只有列表可写且没有在途操作时才能删除，确认弹窗沿用统一锁。
+            onPressed: _canWriteCatalog
+                ? () => unawaited(_deleteLocalHtml(document))
+                : null,
+            icon: const Icon(Icons.delete_outline),
+          ),
+        ),
+        // 与网页收藏共用列表分隔线，保持两类条目视觉层级一致。
+        const Divider(height: 1),
       ],
     );
   }
@@ -2535,6 +2696,16 @@ String _localTimeLabel(DateTime localTime) {
   final String minute = localTime.minute.toString().padLeft(2, '0');
   final String second = localTime.second.toString().padLeft(2, '0');
   return '$hour:$minute:$second';
+}
+
+/// 把文件字节数转成简短可读大小，只服务于收藏列表的本地 HTML 说明。
+String _localHtmlSize(int bytes) {
+  // 小于 1 KiB 直接用字节，避免显示无意义的 0.0 KB。
+  if (bytes < 1024) return '$bytes B';
+  // 小于 1 MiB 以 KB 保留一位小数，便于区分较小的本地页面。
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  // 更大文件以 MB 保留一位小数，最多覆盖导入限制的 16 MiB。
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
 // 仓库提供中文异常，去掉包装前缀让错误在表单内易读，仍保留真实失败原因。

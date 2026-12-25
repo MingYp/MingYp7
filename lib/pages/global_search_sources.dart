@@ -4,7 +4,6 @@ import '../toolbox/app_search_domain.dart';
 import '../features/notes/notes_repository.dart';
 import '../features/ebook/ebook_repository.dart';
 import '../features/calc/calc_saved_repository.dart';
-import '../features/table/table_repository.dart';
 import '../features/browser/browser_repository.dart';
 import '../features/browser/browser_reader_store.dart';
 import '../features/ledger/ledger_repository.dart';
@@ -159,23 +158,6 @@ abstract final class GlobalSearchSources {
           ],
           next: offset + rows.length,
           more: rows.length == 100,
-        );
-      // 表格名称搜索不读单元格或恢复草稿，点开后再加载完整文档。
-      case AppSearchSource.tables:
-        final rows = await TableRepository.searchNames(query, offset: offset);
-        return AppSearchBatch(
-          hits: [
-            // 表格命中只映射名称与类型，单元格和恢复草稿按需点开才读。
-            for (final row in rows)
-              AppSearchHit(
-                source: source,
-                id: '${row['id']}',
-                title: row['name'] as String,
-                excerpt: row['kind'] == 'schedule' ? '课程表' : '自由表格',
-              ),
-          ],
-          next: offset + rows.length,
-          more: rows.length == 80,
         );
       // 收藏只查用户保存的标题和网址，不读取浏览历史或Cookie。
       case AppSearchSource.bookmarks:

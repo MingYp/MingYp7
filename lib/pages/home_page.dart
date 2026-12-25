@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：九个平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）、
-//       最近使用快捷区与壳设置入口。
+// 职责：八个平级工具的自适应入口（单列列表／两列卡片／三列宫格，可随时切换）
+//       与壳设置入口。
 // 对外入口：HomePage，由 app.dart 注入壳层 ToolboxController。
-// 取舍：首页只负责导航；今日面板挂载后才经各模块公开仓库读摘要，不直接访问业务库；
+// 取舍：首页只负责导航与壳设置入口，不直接访问业务库；
 //       宽屏多列，小屏和大字按内容自然增高并滚动。
 //       签到跳网站继续回调注入，模块之间仍不互相 import。
 //       入口高度随文字内容自然撑开而不是写死：大字模式下标签和说明都不会被截断或溢出。
@@ -15,7 +15,6 @@ import 'dart:async';
 
 import 'home_action_page.dart';
 import 'global_search_page.dart';
-import 'home_today_panel.dart';
 
 import 'package:flutter/material.dart';
 
@@ -26,10 +25,8 @@ import '../features/ebook/ebook_page.dart';
 import '../features/ledger/ledger_page.dart';
 import '../features/music/music_page.dart';
 import '../features/notes/notes_page.dart';
-import '../features/table/table_page.dart';
 import '../features/timer/timer_page.dart';
 import '../platform/cold_entry_probe.dart';
-import '../theme/app_theme.dart';
 import '../theme/app_widgets.dart';
 import '../toolbox/toolbox_controller.dart';
 import '../toolbox/toolbox_domain.dart';
@@ -65,9 +62,8 @@ final Map<String, _FeatureEntry> _features = <String, _FeatureEntry>{
   ),
   'browser': _FeatureEntry((_) => const BrowserPage()),
   'ledger': _FeatureEntry((_) => const LedgerPage()),
-  // 计算与表格都是新增的平级工具：各自独立页面、独立存储，首页只做分发。
+  // 计算与音乐各自独立页面、独立存储，首页只做分发。
   'calc': _FeatureEntry((_) => const CalcPage()),
-  'table': _FeatureEntry((_) => const TablePage()),
   // 音乐同样独立存储；播放服务在离开页面后仍由原生前台服务继续。
   'music': _FeatureEntry((_) => const MusicPage()),
 };
@@ -81,7 +77,7 @@ const Map<ToolboxLayout, IconData> _layoutIcons = <ToolboxLayout, IconData>{
 // #endregion
 
 // #region 首页
-/// 首页展示入口、今日摘要与壳设置，不直接读写任何业务数据库。
+/// 首页展示工具入口与壳设置，不直接读写任何业务数据库。
 class HomePage extends StatelessWidget {
   /// 共用根应用控制器，设置页排序后返回首页立即使用同一已提交快照。
   const HomePage({super.key, required this.settings});
@@ -93,14 +89,14 @@ class HomePage extends StatelessWidget {
   ///
   /// 除了导航还做两件事：
   /// - 在诊断模式下打一个点，用来测量「从首页点击到工具页出现」的启动耗时；
-  /// - 给路由设一个稳定的名字（`/tool/<id>`），让根导航能识别并记录最近使用。
+  /// - 给路由设一个稳定的名字（`/tool/<id>`），让根导航能识别当前页面。
   void _open(BuildContext context, ToolboxTool tool) {
     // 仅诊断包记录固定工具 ID；必须从用户实际触发的入口开始计时。
     ColdEntryProbe.mark('tap.${tool.id}');
     final _FeatureEntry entry = _features[tool.id]!;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        // 悬浮旧 /timer 身份保留；其他稳定路由仅供根导航记录工具，不读取内容。
+        // 悬浮旧 /timer 身份保留；其他稳定路由供根导航识别当前页，不读取内容。
         settings: RouteSettings(
           name: tool.id == 'timer' ? '/timer' : '/tool/${tool.id}',
         ),
@@ -137,7 +133,7 @@ class HomePage extends StatelessWidget {
           : HomeActionPage(actionId: shortcut.id),
   };
 
-  // 快捷动作沿用工具路由身份，最近使用与冷启动统计保持同一口径。
+  // 快捷动作沿用工具路由身份，冷启动统计保持同一口径。
   void _openShortcut(BuildContext context, HomeShortcut shortcut) {
     // 解析出的页面为空说明存档里有未知动作，直接忽略而不压入空白路由。
     final Widget page = _shortcutPage(shortcut);
@@ -211,9 +207,9 @@ class HomePage extends StatelessWidget {
     );
   }
 
-  /// 首页布局：标题栏（布局切换与设置入口）+ 今日面板 + 快捷操作 + 最近使用 + 全部工具。
+  /// 首页布局：标题栏（布局切换与设置入口）+ 快捷操作 + 全部工具。
   ///
-  /// 用 AnimatedBuilder 监听设置控制器：排序、最近使用或布局变化时自动重建，
+  /// 用 AnimatedBuilder 监听设置控制器：排序或布局变化时自动重建，
   /// 首页自己不需要复制任何偏好状态。
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -222,7 +218,7 @@ class HomePage extends StatelessWidget {
       final ThemeData theme = Theme.of(context);
       final ColorScheme colors = theme.colorScheme;
       final Map<String, ToolboxTool> tools = <String, ToolboxTool>{
-        // 按工具稳定ID建立映射，首页排序和最近使用不会依赖列表下标。
+        // 按工具稳定ID建立映射，首页排序不会依赖列表下标。
         for (final ToolboxTool tool in toolboxTools) tool.id: tool,
       };
       final ToolboxPreferences preferences = settings.preferences;
@@ -305,15 +301,13 @@ class HomePage extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '九个工具，资料各自保存。',
+                              '八个工具，资料各自保存。',
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),
                             ),
                             const SizedBox(height: 20),
                           ],
-                          // 今日面板：挂载后异步读取各模块公开摘要，失败不影响下方工具入口。
-                          const HomeTodayPanel(),
                           // 设置读取失败：工具仍可打开，但要说明设置没保存成功、
                           // 且不会覆盖原数据；未成功加载时给重试。
                           if (settings.error != null) ...<Widget>[
@@ -338,7 +332,6 @@ class HomePage extends StatelessWidget {
                             ),
                             const SizedBox(height: 16),
                           ],
-                          // 最近使用：只显示打开过的工具，点击直接进。
                           // 自选快捷动作：用户未选择时不占首屏，设置入口始终可见。
                           if (preferences.shortcuts.isNotEmpty) ...<Widget>[
                             // 标题行右侧的自选入口与顶栏入口相同，用户能就地调整。
@@ -374,34 +367,6 @@ class HomePage extends StatelessWidget {
                                       context,
                                       homeShortcutForId(id)!,
                                     ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 20),
-                          ],
-                          // 最近使用只记录已打开的工具身份，不读取任何模块内容。
-                          if (preferences.recent.isNotEmpty) ...<Widget>[
-                            const AppSectionTitle('最近使用'),
-                            const SizedBox(height: 8),
-                            // Wrap 让小屏和大字可换行，不依赖横向滑动才能发现入口。
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                // 最近使用按已保存工具身份展示，不预读各模块正文来生成列表。
-                                for (final String id in preferences.recent)
-                                  ActionChip(
-                                    avatar: Icon(
-                                      appToolIcon(id),
-                                      size: 18,
-                                      // 快捷入口的小图标沿用该工具在首页的淡色，和下方入口对得上。
-                                      color: AppTheme.toolTint(
-                                        id,
-                                        colors.brightness,
-                                      ).foreground,
-                                    ),
-                                    label: Text(tools[id]!.label),
-                                    onPressed: () => _open(context, tools[id]!),
                                   ),
                               ],
                             ),

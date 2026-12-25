@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/app.dart
-// 职责：工具箱中文组件文案、明暗主题切换/壳设置、最近入口及计时/闹钟/朗读/音乐导航，
+// 职责：工具箱中文组件文案、明暗主题切换/壳设置及计时/闹钟/朗读/音乐导航，
 //       并在读出设置后让桌面图标入口与设置一致。
 // 取舍：朗读通知只在系统允许的正常解锁后打开阅读器，不开启锁屏展示或后台声音。
 //       配色与组件外观统一由 theme/app_theme.dart 定义，这里只按外观设置选用明暗哪一套。
@@ -59,7 +59,7 @@ class _MingYpAppState extends State<MingYpApp> {
   final _TimerRouteObserver _routes = _TimerRouteObserver();
   // 根组件独占壳设置，主题重建不更换 Navigator 或各模块已挂载状态。
   final ToolboxController _settings = ToolboxController();
-  // 只有外观变化才重建壳；进入工具记录最近使用时不重复计算两套 Material 色阶。
+  // 只有外观变化才重建壳；进入工具时不重复计算两套 Material 色阶。
   ToolboxAppearance _appearance = ToolboxAppearance.system;
   // 明暗两套都来自统一的简约主题；这里持有引用是为了切外观时直接换，不重算任何色阶。
   late final ThemeData _lightTheme = AppTheme.light;
@@ -76,12 +76,6 @@ class _MingYpAppState extends State<MingYpApp> {
     super.initState();
     _settings.addListener(_onAppearanceChanged);
     unawaited(_initializeSettings());
-    _routes.onToolOpened = (String id) {
-      // Navigator 首次挂载也会通知；延后一帧发布设置，避免在建树中 setState。
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_settings.recordUse(id));
-      });
-    };
     TimerClient.instance.onOpenTimer = _openTimer;
     AlarmController.instance.onOpenAlarm = _openAlarm;
     EbookSpeechClient.instance.onOpenBook = _openBook;
@@ -220,7 +214,7 @@ class _MingYpAppState extends State<MingYpApp> {
     }
   }
 
-  // 首页和设置页各自订阅顺序及最近记录；应用壳只处理真正的明暗主题变化。
+  // 首页和设置页各自订阅壳设置；应用壳只处理真正的明暗主题变化。
   void _onAppearanceChanged() {
     final ToolboxAppearance next = _settings.preferences.appearance;
     if (mounted && _appearance != next) setState(() => _appearance = next);
@@ -329,7 +323,6 @@ class _MingYpAppState extends State<MingYpApp> {
     AlarmController.instance.onOpenAlarm = null;
     TimerClient.instance.onOpenTimer = null;
     MusicController.instance.onOpenMusic = null;
-    _routes.onToolOpened = null;
     _settings.removeListener(_onAppearanceChanged);
     _settings.dispose();
     super.dispose();
@@ -381,19 +374,15 @@ class _MingYpAppState extends State<MingYpApp> {
   );
 }
 
-// 仅记录导航栈和工具身份，不读取功能页面状态或将业务存储耦合到根组件。
+// 仅记录导航栈以判断当前路由，不读取功能页面状态或将业务存储耦合到根组件。
 class _TimerRouteObserver extends NavigatorObserver {
-  // 壳层由回调决定如何持久化，导航观察器本身不持有数据库。
-  void Function(String id)? onToolOpened;
   final List<Route<dynamic>> _stack = <Route<dynamic>>[];
   String? get currentName => _stack.isEmpty ? null : _stack.last.settings.name;
 
-  /// 页面压栈时记录到栈尾；若它对应某个工具入口，就通知壳层记一次使用。
+  /// 页面压栈时记录到栈尾，供通知导航判断当前是否已在目标页。
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _stack.add(route);
-    final String? tool = toolboxToolForRoute(route.settings.name);
-    if (tool != null) onToolOpened?.call(tool);
   }
 
   /// 页面弹出时从记录栈里移除，保证 currentName 始终是最上层路由。

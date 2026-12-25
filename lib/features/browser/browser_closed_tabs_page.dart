@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'browser_closed_tabs.dart';
+import 'browser_local_html_uri.dart';
 
 /// 最近关闭页管理路由；恢复成功由调用方创建新的浏览标签。
 class BrowserClosedTabsPage extends StatefulWidget {
@@ -144,7 +145,7 @@ class _BrowserClosedTabsPageState extends State<BrowserClosedTabsPage> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  item.url,
+                  browserLocalHtmlDisplayLabel(item.url),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),

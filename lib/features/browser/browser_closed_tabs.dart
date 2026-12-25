@@ -1,6 +1,7 @@
 // 职责：持久保存最近关闭页的网址和标题；入口BrowserClosedTabs，不保存Cookie、表单或WebView现场。
-// 取舍：只接受HTTP(S)，关闭与历史访问分开；恢复只重新请求网址，不伪造网页前进后退栈。
+// 取舍：接受HTTP(S)与应用内本地 HTML 地址，关闭与历史访问分开；恢复只重新加载，不伪造网页前进后退栈。
 import 'browser_database.dart';
+import 'browser_local_html_uri.dart';
 import 'url_utils.dart';
 
 /// 数据库身份只用于移除对应关闭记录，不借用网页或收藏主键。
@@ -44,10 +45,10 @@ class BrowserClosedTabs {
   static Future<void> addAll(List<({String url, String title})> tabs) async {
     final db = await BrowserDatabase.instance();
     await db.transaction((txn) async {
-      // 空白页或无效初始网址不保存为可恢复网页，保持原有HTTP范围。
+      // 空白页或无效初始网址不保存为可恢复网页，只收网页与本应用本地 HTML 地址。
       for (final tab in tabs) {
-        // 完整URL是恢复依据，不能截断成另一个有效网址；过大行明确拒绝。
-        if (!isValidHttpUrl(tab.url)) continue;
+        // 本地 HTML 用应用内地址恢复收藏身份；file 等外部本地路径不进入关闭记录。
+        if (!isValidHttpUrl(tab.url) && !isBrowserLocalHtmlUrl(tab.url)) continue;
         // 与现有收藏导入一致约束异常长网址，避免单行CursorWindow溢出。
         if (tab.url.length > 8192)
           throw StateError('网址超过8192字符，无法保存最近关闭页，请先修改地址');

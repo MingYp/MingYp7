@@ -12,10 +12,6 @@ import '../features/ebook/ebook_repository.dart';
 import '../features/ebook/ebook_reader_page.dart';
 import '../features/calc/calc_saved_repository.dart';
 import '../features/calc/calc_saved_page.dart';
-import '../features/table/table_repository.dart';
-import '../features/table/table_domain.dart';
-import '../features/table/table_editor_page.dart';
-import '../features/table/table_schedule_page.dart';
 import '../features/browser/browser_repository.dart';
 import '../features/browser/browser_page.dart';
 import '../features/browser/browser_reader_store.dart';
@@ -188,14 +184,6 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           // 收藏被删后保持明确失效反馈，不从历史公式补造旧单。
           if (saved == null) throw StateError('计算单已不存在');
           page = CalcSavedPage(initialId: saved.id);
-        // 表格真实存档重读后再进入原编辑页，恢复草稿仍由其原入口处理。
-        case AppSearchSource.tables:
-          final document = await TableRepository.get(int.parse(hit.id));
-          // 原表被删不新建同名表，避免搜索点击产生业务写入。
-          if (document == null) throw StateError('表格已不存在');
-          page = document.kind == TableKind.schedule
-              ? TableSchedulePage(doc: document)
-              : TableEditorPage(doc: document);
         // 收藏按最新保存网址导航，用户点开才创建WebView并请求网页。
         case AppSearchSource.bookmarks:
           final bookmark = await BrowserRepository.bookmarkById(
@@ -293,7 +281,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    '选择范围后提交搜索。笔记查已保存标题/正文；其他范围见下方说明。只在本机查询，不搜索回收站、整本书正文或表格单元格。',
+                    '选择范围后提交搜索。笔记查已保存标题/正文；其他范围见下方说明。只在本机查询，不搜索回收站或整本书正文。',
                   ),
                   TextField(
                     controller: _query,

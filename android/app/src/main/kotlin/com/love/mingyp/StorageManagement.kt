@@ -85,7 +85,7 @@ internal object StorageManagement {
         val groups = mutableListOf<Map<String, Any?>>()
         val names = mapOf("notes.db" to "笔记数据库（含模板与历史图片快照）", "ebook.db" to "阅读数据库（含批注与最近删除）",
             "timer.db" to "时间数据库", "checkin.db" to "记忆数据库", "browser.db" to "上网数据库（含离线文本）",
-            "ledger.db" to "记账数据库（含截图附件）", "calc.db" to "计算数据库", "table.db" to "表格数据库（含恢复草稿）",
+            "ledger.db" to "记账数据库（含截图附件）", "calc.db" to "计算数据库",
             "music.db" to "音乐数据库（含媒体库元数据与歌词）", "toolbox.db" to "工具箱设置数据库")
         // 业务边界用固定白名单命名，不返回书名、笔记标题、网址或账目内容。
         for ((name, _) in BackupArchive.versions) {
