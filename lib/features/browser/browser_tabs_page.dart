@@ -1,5 +1,7 @@
 // 职责：浏览器多标签工作区、任意标签切换和持久最近关闭；对外入口BrowserPage保持旧API。
-// 取舍：IndexedStack保留独立WebView/返回栈/滚动状态，隐藏页仅暂停，不伪造系统浏览器标签。
+// 取舍：IndexedStack保留独立WebView/返回栈/滚动状态，隐藏页仅暂停，不伪造系统浏览器标签；
+//       普通上网首页（initialUrl 为空）打开时自动恢复上次未关闭标签，不预建 Bing 新页、不弹恢复确认框；
+//       外部指定 initialUrl 的入口仍只打开指定网址；标签管理页里的手动恢复仍保留确认框并采用追加。
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -45,22 +47,25 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
   Future<void> _sessionQueue = Future<void>.value();
   String? _sessionError;
 
-  /// 首个标签保持原入口网址，其余标签只由用户动作创建。
+  /// 正常从工具箱进入（未传 initialUrl）时不预建 Bing 默认标签，等会话快照恢复后直接显示未关闭标签。
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _tabs.add(_BrowserTab(++_nextId, widget.initialUrl));
-    _publish();
+    // 外部明确传入网址（如音乐登录跳 y.qq.com）时立即创建该目标页；普通上网首页留空交给会话恢复。
+    if (widget.initialUrl != null) {
+      _tabs.add(_BrowserTab(++_nextId, widget.initialUrl));
+      _publish();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      // 先固定旧标签组，再允许当前首页元数据写入本次快照。
+      // 先读取上次快照再决定恢复未关闭标签还是展示空会话默认首页。
       if (mounted) unawaited(_loadSession(offerRestore: true));
     });
   }
 
-  /// 读取失败保留旧快照并禁用覆盖，用户可从标签管理重试。
+  /// 普通入口自动恢复未关闭标签；读取失败保留旧快照不覆盖，并补一个默认页供用户继续使用。
   Future<void> _loadSession({bool offerRestore = false}) async {
-    // 读取和初始询问分开，管理页重试不递归弹出第二份恢复确认。
+    // 读取和管理页手动恢复分开；打开首页走静默自动恢复，不弹确认框。
     try {
       final previous = await BrowserSessionStore.begin();
       // 工作区已关闭时不再持有或更新旧导航集合。
@@ -68,19 +73,38 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
       _previous = previous;
       _sessionReady = true;
       _sessionError = null;
-      // 明确传入网址时先保留调用方目标，上次组仍可从标签管理手动恢复。
-      if (offerRestore && _previous.isNotEmpty && widget.initialUrl == null) {
-        await _restorePrevious(replaceInitial: true);
+      // 只有未指定外部目标网址的上网首页才自动恢复；显式打开特定网页的入口保留指定目标。
+      if (offerRestore && widget.initialUrl == null && _tabs.isEmpty) {
+        setState(() {
+          // 有上次未关闭标签时整批恢复；第一次使用从未保存过标签组时才建默认首页。
+          if (_previous.isNotEmpty) {
+            for (final tab in _previous.take(_maxTabs)) {
+              _tabs.add(_BrowserTab(++_nextId, tab.url));
+            }
+          } else {
+            _tabs.add(_BrowserTab(++_nextId, null));
+          }
+          _selected = 0;
+        });
+        _publish();
       }
     } catch (_) {
-      // 未读取清楚旧快照时不保存当前默认页覆盖它。
+      // 未读取清楚旧快照时不开启自动覆盖（_sessionReady 保持 false，_saveSession 会直接跳过）。
       _sessionError = '上次标签组读取失败，可到标签管理重试';
+      // 极端异常下若没有可显示的标签，补建一个入口默认页，避免一直卡在加载画面。
+      if (mounted && _tabs.isEmpty) {
+        setState(() {
+          _tabs.add(_BrowserTab(++_nextId, widget.initialUrl));
+          _selected = 0;
+        });
+        _publish();
+      }
       _message(_sessionError!);
     }
   }
 
-  /// 恢复前列出完整集合并确认追加，资源上限不足时保留当前网页和旧快照。
-  Future<bool> _restorePrevious({bool replaceInitial = false}) async {
+  /// 标签管理页手动恢复：弹出确认框后把上次标签组追加到当前工作区，保留用户正在浏览的标签。
+  Future<bool> _restorePrevious() async {
     // 首次读取失败可主动重试，不把失败当成没有上次标签组。
     if (!_sessionReady) {
       await _loadSession();
@@ -94,18 +118,8 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
       _message('暂无可恢复的上次标签组');
       return false;
     }
-    // 仅首次询问中仍停留原首页才可替换；管理页恢复始终保留用户正在浏览的单页。
-    bool canReplaceDefault() =>
-        replaceInitial &&
-        _tabs.length == 1 &&
-        _tabs.single.id == 1 &&
-        [
-          '',
-          'https://www.bing.com',
-          'https://www.bing.com/',
-        ].contains(_tabs.single.key.currentState?.tabUrl ?? _tabs.single.url);
-    var replaceDefault = canReplaceDefault();
-    final count = _previous.length + (replaceDefault ? 0 : _tabs.length);
+    // 手动恢复一律追加到现有标签尾部，不替换用户当前打开的网页。
+    final count = _previous.length + _tabs.length;
     // 不静默截掉上次最后几页，用户可先关闭其他标签再恢复整组。
     if (count > _maxTabs) {
       _message('恢复后超过12个标签，请先关闭当前多余标签再重试');
@@ -134,29 +148,22 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
     );
     // 取消不改当前网页和旧恢复集合。
     if (yes != true || !mounted || _changing) return false;
-    // 确认期间网页也可能完成重定向，再核对一次，绝不释放已离开默认首页的标签。
-    replaceDefault = canReplaceDefault();
-    // 保留重定向后页面可能增加一份资源占用，必须重新核算完整恢复预算。
-    if (_previous.length + (replaceDefault ? 0 : _tabs.length) > _maxTabs) {
+    // 确认期间其它操作可能改变集合，追加前重新核对 12 个标签资源上限。
+    if (_previous.length + _tabs.length > _maxTabs) {
       _message('当前网页已变化，恢复后超过12个标签，请先关闭多余标签');
       return false;
     }
     // 恢复准备覆盖异步暂停和创建，避免并发标签操作改变目标。
     setState(() => _changing = true);
-    // 原生暂停或释放失败保留错误反馈，不能把准备阶段当作恢复完成。
+    // 原生暂停失败保留错误反馈，不能把准备阶段当作恢复完成。
     try {
       await _tabs[_selected].key.currentState?.pauseForTabChange();
-      // 替换默认页前先释放其原生视图，其他已有页保持不动。
-      if (replaceDefault)
-        await _tabs.single.key.currentState?.releaseForClose();
-      // 异步清理后工作区可能已结束，不再创建新的原生视图。
+      // 异步暂停后工作区可能已结束，不再创建新的原生视图。
       if (!mounted) return false;
-      // 清理准备成功后整批发布新标签与选中位置，避免显示半组恢复结果。
+      // 暂停成功后整批发布追加标签与选中位置，避免显示半组恢复结果。
       setState(() {
-        // 仅默认页被恢复集合取代，不移除用户已有的其他标签。
-        if (replaceDefault) _tabs.clear();
         final first = _tabs.length;
-        // 每条保存网址新建独立视图，恢复不复制或伪造旧网页表单状态。
+        // 每条保存网址新建独立视图并追加到尾部，不移除已有标签。
         for (final tab in _previous) {
           _tabs.add(_BrowserTab(++_nextId, tab.url));
         }
@@ -455,32 +462,40 @@ class _BrowserTabsState extends State<BrowserPage> with WidgetsBindingObserver {
 
   /// 同一路由只让激活标签拦截返回，隐藏标签仍持有原控制器和独立导航状态。
   @override
-  Widget build(BuildContext context) => IndexedStack(
-    index: _selected,
-    children: [
-      // 使用固定GlobalKey而非列表下标，关闭前面标签不影响后面WebView身份。
-      for (final tab in _tabs)
-        BrowserTabPage(
-          key: tab.key,
-          initialUrl: tab.initialUrl,
-          active: tab.id == _tabs[_selected].id,
-          tabCount: _tabs.length,
-          workspaceBusy: _changing,
-          onNewTab: () => unawaited(_newTab()),
-          onShowTabs: () => unawaited(_showTabs()),
-          onClosedTabs: () => unawaited(_recent()),
-          onCloseWorkspace: _exit,
-          onTabBack: _tabBack,
-          onInfoChanged: (url, title) {
-            // 捕获标签对象而非可变下标，关闭前面的页后迟到事件也不会串号或越界。
-            if (!mounted || !_tabs.contains(tab)) return;
-            tab.url = url;
-            tab.title = title;
-            _publish();
-          },
-        ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    // 读取会话快照期间 _tabs 为空：只显示短暂进度圈，不先创建并闪出一个 Bing 新标签，也避免下标越界。
+    if (_tabs.isEmpty) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    return IndexedStack(
+      index: _selected,
+      children: [
+        // 使用固定GlobalKey而非列表下标，关闭前面标签不影响后面WebView身份。
+        for (final tab in _tabs)
+          BrowserTabPage(
+            key: tab.key,
+            initialUrl: tab.initialUrl,
+            active: tab.id == _tabs[_selected].id,
+            tabCount: _tabs.length,
+            workspaceBusy: _changing,
+            onNewTab: () => unawaited(_newTab()),
+            onShowTabs: () => unawaited(_showTabs()),
+            onClosedTabs: () => unawaited(_recent()),
+            onCloseWorkspace: _exit,
+            onTabBack: _tabBack,
+            onInfoChanged: (url, title) {
+              // 捕获标签对象而非可变下标，关闭前面的页后迟到事件也不会串号或越界。
+              if (!mounted || !_tabs.contains(tab)) return;
+              tab.url = url;
+              tab.title = title;
+              _publish();
+            },
+          ),
+      ],
+    );
+  }
 }
 
 /// 标签选择器不持有WebView，不通过重新加载网址来假装保留原标签。
