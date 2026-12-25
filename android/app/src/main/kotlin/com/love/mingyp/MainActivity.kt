@@ -62,6 +62,10 @@ class MainActivity : FlutterActivity() {
         if (!flutterEngine.plugins.has(MusicExportPlugin::class.java)) {
             flutterEngine.plugins.add(MusicExportPlugin())
         }
+        // 首页赞赏码/好友二维码保存到相册：只在主引擎注册，MediaStore 免存储权限写原图。
+        if (!flutterEngine.plugins.has(ImageSavePlugin::class.java)) {
+            flutterEngine.plugins.add(ImageSavePlugin())
+        }
         // 签到只获得当前主 Activity 的 App 列表/启动能力，不能进入独立计时引擎。
         if (!flutterEngine.plugins.has(CheckinPlatformPlugin::class.java)) {
             flutterEngine.plugins.add(CheckinPlatformPlugin())

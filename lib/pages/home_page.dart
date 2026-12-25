@@ -17,6 +17,7 @@ import 'home_action_page.dart';
 import 'global_search_page.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../features/browser/browser_page.dart';
 import '../features/calc/calc_page.dart';
@@ -291,21 +292,10 @@ class HomePage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          // 头部介绍（标题 + 副标题）：矮窗口下整块隐藏给工具让路。
+                          // 已移除「你的本地工具箱 / 八个工具，资料各自保存。」介绍文字；
+                          // 原位放并排两张码图（左赞赏码、右好友码）与下方感谢副句，点击进入缩放预览并可保存相册。
                           if (!compactHeader) ...<Widget>[
-                            Text(
-                              '你的本地工具箱',
-                              style: theme.textTheme.headlineSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '八个工具，资料各自保存。',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
+                            const _SupportQrRow(),
                             const SizedBox(height: 20),
                           ],
                           // 设置读取失败：工具仍可打开，但要说明设置没保存成功、
@@ -549,6 +539,258 @@ class _ShortcutPickerState extends State<_ShortcutPicker> {
     ],
   );
 }
+
+// #region 首页并排赞赏码与好友码
+/// 首页两张并排展示的图片卡片：左为微信赞赏码、右为微信好友码，下方为感谢副句；点击任意图可放大保存。
+class _SupportQrRow extends StatelessWidget {
+  const _SupportQrRow();
+
+  /// 构建等宽一排的两张码图卡片与下方副句。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: const <Widget>[
+            Expanded(
+              child: _SupportQrItem(
+                assetPath: 'assets/support/reward_qr.png',
+                label: '微信赞赏码',
+                fileName: 'MingYp_微信赞赏码',
+              ),
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: _SupportQrItem(
+                assetPath: 'assets/support/wechat_friend_qr.png',
+                label: '好友二维码',
+                fileName: 'MingYp_好友二维码',
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        // 优化后的副句：既表达感谢打赏的心意，也自然衔接右边加好友二维码。
+        Text(
+          '感谢大哥大姐厚爱，每一分打赏都是心意；投缘的话，右边扫码交个朋友～',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurfaceVariant,
+            fontWeight: FontWeight.w500,
+            height: 1.4,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 单张二维码缩略卡：白底圆角内按原比例完整显示二维码（不裁切，保证扫码识别），右上角小放大镜提示可点大。
+class _SupportQrItem extends StatelessWidget {
+  const _SupportQrItem({
+    required this.assetPath,
+    required this.label,
+    required this.fileName,
+  });
+
+  /// 应用内置资源路径。
+  final String assetPath;
+
+  /// 图片下方小标签与预览页标题。
+  final String label;
+
+  /// 保存到相册时使用的默认文件名（不含扩展名）。
+  final String fileName;
+
+  /// 构建白底方形卡片与标签。
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return InkWell(
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => _QrPreviewPage(
+            assetPath: assetPath,
+            title: label,
+            fileName: fileName,
+          ),
+        ),
+      ),
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        children: <Widget>[
+          AspectRatio(
+            aspectRatio: 1,
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Image.asset(assetPath, fit: BoxFit.contain),
+                  ),
+                  Positioned(
+                    right: 6,
+                    top: 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.zoom_in, size: 14, color: Colors.white),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 图片放大预览页：支持双指捏合缩放与拖动，底部提供「保存图片到相册」按钮（保存原图无压缩转码）。
+class _QrPreviewPage extends StatefulWidget {
+  const _QrPreviewPage({
+    required this.assetPath,
+    required this.title,
+    required this.fileName,
+  });
+
+  /// 图片内置资源路径。
+  final String assetPath;
+
+  /// 页面标题。
+  final String title;
+
+  /// 保存到相册的文件名前缀。
+  final String fileName;
+
+  /// 创建预览页状态。
+  @override
+  State<_QrPreviewPage> createState() => _QrPreviewPageState();
+}
+
+class _QrPreviewPageState extends State<_QrPreviewPage> {
+  // 保存通道：对应原生 ImageSavePlugin。
+  static const MethodChannel _channel = MethodChannel('com.love.mingyp/image_save');
+
+  /// 是否正在写入相册，防止重复连点生成多份副本。
+  bool _saving = false;
+
+  /// 把原图 PNG 写入相册并弹出结果提示。
+  Future<void> _saveToGallery() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final Map<dynamic, dynamic>? reply = await _channel
+          .invokeMethod<Map<dynamic, dynamic>?>(
+        'saveAssetToGallery',
+        <String, Object?>{
+          'asset': widget.assetPath,
+          'fileName': widget.fileName,
+        },
+      );
+      final String location = (reply?['message'] as String?) ?? '相册';
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已保存到$location')),
+      );
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? '保存失败，请稍后重试')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  /// 构建全屏暗色预览、InteractiveViewer 缩放画布与保存栏。
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(widget.title),
+      ),
+      body: Column(
+        children: <Widget>[
+          Expanded(
+            child: InteractiveViewer(
+              minScale: 1,
+              maxScale: 5,
+              child: Center(
+                child: Image.asset(widget.assetPath, fit: BoxFit.contain),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text(
+                    '双指捏合放大缩小 · 也可在微信里长按二维码识别',
+                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF31C27C),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: _saving ? null : _saveToGallery,
+                      icon: _saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.save_alt_rounded, size: 20),
+                      label: Text(_saving ? '正在保存…' : '保存图片到相册'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+// #endregion
 
 // 把入口按列数排成一行行。每行用固有高度等高对齐，高度跟着内容走，不靠公式估算文字占几行。
 class _ToolRows extends StatelessWidget {
