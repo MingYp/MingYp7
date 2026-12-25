@@ -4,7 +4,8 @@
 //       元数据检索、悬浮权限与通知权限。
 // 对外入口：MusicPlatform.channel / attach / command / inspect / canOverlay /
 //           requestOverlayPermission / showOverlay / hideOverlay /
-//           notificationsAllowed / requestNotifications / openApp。
+//           notificationsAllowed / requestNotifications / openApp；
+//           本文件另含 MusicExportPlatform：MP3 导出与转码通道封装。
 // 取舍：只做类型转换，不解释播放业务；真正的队列、MediaPlayer 和通知都在原生，
 //       这样离开页面后播放不会被 Dart 状态销毁。
 // ─────────────────────────────────────────────────────────────
@@ -94,5 +95,113 @@ class MusicPlatform {
     // 只接受 Map，避免把列表或字符串误当成状态。
     if (value is! Map) return null;
     return value.cast<String, Object?>();
+  }
+}
+
+/// 本地音乐导出 MP3 与转码的原生通道封装；对应 MusicExportPlugin（独立 music_export 通道）。
+class MusicExportPlatform {
+  /// 私有构造，只暴露静态方法。
+  MusicExportPlatform._();
+
+  /// 与 Android 侧 MusicExportPlugin.CHANNEL 一致。
+  static const MethodChannel channel = MethodChannel(
+    'com.love.mingyp/music_export',
+  );
+
+  /// 当前批量导出进度回调；为 null 时不通知页面。
+  static void Function(Map<String, Object?> info)? _onProgress;
+
+  /// 通道原生方法处理器是否已挂载；只挂一次避免重复覆盖回调。
+  static bool _handlerInstalled = false;
+
+  /// 设置或清除批量导出进度监听；每次批量导出结束传 null 释放页面闭包。
+  static void setProgressListener(
+    void Function(Map<String, Object?> info)? listener,
+  ) {
+    _onProgress = listener;
+    if (_handlerInstalled) return;
+    _handlerInstalled = true;
+    // 原生在主线程 invokeMethod 推进度，这里只做类型过滤后转给当前监听者。
+    channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onExportProgress' && _onProgress != null) {
+        final Map<String, Object?> info = call.arguments is Map
+            ? (call.arguments as Map<Object?, Object?>).map(
+                (Object? key, Object? value) => MapEntry(key.toString(), value),
+              )
+            : <String, Object?>{};
+        _onProgress?.call(info);
+      }
+    });
+  }
+
+  /// 弹出系统 SAF「另存为」保存一首 MP3；返回 true 保存成功、false 取消选择或中途取消。
+  static Future<bool> exportSingleMp3({
+    required String sourcePath,
+    required String fileName,
+    required bool transcode,
+    required String title,
+    String artist = '',
+    String album = '',
+  }) async {
+    final bool? reply = await channel.invokeMethod<bool>(
+      'exportSingleMp3',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'fileName': fileName,
+        'transcode': transcode,
+        'title': title,
+        'artist': artist,
+        'album': album,
+      },
+    );
+    // 原生取消返回 null，统一转成 false 供上层提示取消。
+    return reply ?? false;
+  }
+
+  /// 弹出系统 SAF 文件夹选择器；返回树 Uri 字符串，取消返回 null。
+  static Future<String?> pickExportFolder() =>
+      channel.invokeMethod<String>('pickExportFolder');
+
+  /// 批量把 items 写入用户选择的文件夹；原生在后台逐首处理并推送进度与结果 Map。
+  static Future<Map<String, Object?>> exportBatchMp3({
+    required String treeUri,
+    required List<Map<String, Object?>> items,
+  }) async {
+    final Object? reply = await channel.invokeMethod<Object?>('exportBatchMp3', <
+      String,
+      Object?
+    >{'treeUri': treeUri, 'items': items});
+    if (reply is Map) {
+      return reply.map(
+        (Object? key, Object? value) => MapEntry(key.toString(), value),
+      );
+    }
+    return <String, Object?>{};
+  }
+
+  /// 请求取消当前正在进行的导出/转码；非阻塞立即返回，原生在下一个分块检查时停止。
+  static Future<void> cancelExport() =>
+      channel.invokeMethod<void>('cancelExport');
+
+  /// 把非 MP3 音频转码到应用缓存目录的一个临时 MP3 文件，返回该临时文件路径。
+  static Future<String> transcodeToMp3File({
+    required String sourcePath,
+    required String title,
+    String artist = '',
+    String album = '',
+  }) async {
+    final String? path = await channel.invokeMethod<String>(
+      'transcodeToMp3File',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'title': title,
+        'artist': artist,
+        'album': album,
+      },
+    );
+    if (path == null || path.isEmpty) {
+      throw StateError('转码未返回生成文件路径');
+    }
+    return path;
   }
 }

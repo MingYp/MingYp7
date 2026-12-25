@@ -25,6 +25,14 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    // 音乐非 MP3 转 MP3 转码所需的内置 LAME 编码器；保持上方 ndkVersion 不变，不限制原有 abiFilters。
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     defaultConfig {
         // 保持原包名，确保安装升级仍识别为同一应用，不影响已有数据。
         applicationId = "com.love.mingyp"

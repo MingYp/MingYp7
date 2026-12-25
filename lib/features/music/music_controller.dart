@@ -5,7 +5,8 @@
 // 对外入口：MusicController.instance、initialize、importFiles、importLyrics、deleteTrack、
 //           playIndex、playOnlineIndex、searchOnline、loadMoreOnline、applyQqCookie、syncQqCookieFromBrowser、logoutQq、
 //           onlineDisplayTrack、onlineCoverPath、isOnlineResolving、downloadOnlineSong、
-//           isOnlineDownloading、isOnlineDownloaded、toggle、next、previous、seek、stop、
+//           isOnlineDownloading、isOnlineDownloaded、exportBusy、exportProgressText、
+//           exportSingleTrackToMp3、exportTracksToMp3Folder、cancelExport、toggle、next、previous、seek、stop、
 //           setPlayMode、setOverlayStyle、showOverlay、hideOverlay。
 // 取舍：控制器是应用级单例，页面销毁后仍保留状态；真正的播放与通知由原生
 //       前台服务负责，因此离开工具页、锁屏或划走任务后音乐继续播放。
@@ -199,6 +200,16 @@ class MusicController extends ChangeNotifier {
 
   /// 正在下载音频或歌词入库的 songmid 集合，防止同一首歌并发重复下载。
   final Set<String> _onlineDownloadingMids = <String>{};
+
+  /// 本地音乐是否正在导出 MP3 或转码中；界面据此禁用重复点击。
+  bool _exportBusy = false;
+
+  /// 导出进行中展示给用户的进度文案（例如「正在导出 2/10：歌名」）。
+  String _exportProgressText = '';
+
+  /// 导出忙碌状态与进度文案只读 getter。
+  bool get exportBusy => _exportBusy;
+  String get exportProgressText => _exportProgressText;
 
   /// 正在执行「取链后开播/跳过错曲」任务的 path 集合，避免原生事件重复触发并发跳曲。
   final Set<String> _onlineItemJobs = <String>{};
@@ -1570,7 +1581,8 @@ class MusicController extends ChangeNotifier {
     _onlineDownloadingMids.add(song.songmid);
     _error = null;
     notifyListeners();
-    String? tempAudioPath;
+    // 收集下载与转码产生的临时文件路径，在 finally 里统一清理。
+    final List<String> tempAudioPaths = <String>[];
     try {
       // 歌词与音频并行准备：歌词拉取本身不抛异常，超时或失败也只会得到空串。
       final Future<String> lrcFuture = QqMusicApi.fetchLyrics(
@@ -1592,14 +1604,28 @@ class MusicController extends ChangeNotifier {
             ),
             song.songmid,
           );
-      tempAudioPath = downloaded.path;
+      tempAudioPaths.add(downloaded.path);
+      String audioForImportPath = downloaded.path;
+      String importExtension = downloaded.extension;
+      // 非 MP3 兜底流在入库前先转码成真正的 MP3（带标题/歌手/专辑与封面），保证本地下载歌曲统一 MP3。
+      if (importExtension != 'mp3') {
+        final String mp3TempPath = await MusicExportPlatform.transcodeToMp3File(
+          sourcePath: audioForImportPath,
+          title: song.title,
+          artist: song.artist,
+          album: song.album,
+        );
+        tempAudioPaths.add(mp3TempPath);
+        audioForImportPath = mp3TempPath;
+        importExtension = 'mp3';
+      }
       final String lrc = (await lrcFuture).trim();
       final String originalName =
           '${sanitizeMusicFileName(song.artist)} - '
-          '${sanitizeMusicFileName(song.title)}.${downloaded.extension}';
+          '${sanitizeMusicFileName(song.title)}.$importExtension';
       // 复用现有导入流程：复制到私有 music 目录、原生读标签与内嵌封面、写 music_tracks（含 lrc）。
       final MusicTrack imported = await MusicRepository.importFile(
-        sourcePath: tempAudioPath,
+        sourcePath: audioForImportPath,
         originalName: originalName,
         lrc: lrc.isEmpty ? null : lrc,
       );
@@ -1620,9 +1646,8 @@ class MusicController extends ChangeNotifier {
       notifyListeners();
       return false;
     } finally {
-      // 清理临时下载文件（importFile 已完成私有目录复制，源临时文件不再需要）。
-      final String? tempPath = tempAudioPath;
-      if (tempPath != null) {
+      // 清理临时下载与转码文件（importFile 已完成私有目录复制，源临时文件不再需要）。
+      for (final String tempPath in tempAudioPaths) {
         // 临时清理失败只留系统缓存目录，不覆盖下载结果。
         try {
           final File file = File(tempPath);
@@ -1634,6 +1659,157 @@ class MusicController extends ChangeNotifier {
       _onlineDownloadingMids.remove(song.songmid);
       notifyListeners();
     }
+  }
+
+  /// 把一首本地歌曲导出为 MP3 到系统另存为位置；非 MP3 会自动转码为真 MP3。
+  ///
+  /// 返回结果区分「已保存 / 用户取消 / 失败原因」，由页面决定弹 SnackBar 还是对话框。
+  Future<MusicExportResult> exportSingleTrackToMp3(MusicTrack track) async {
+    // 已有导出进行中时直接返回保护结果，不并发启动第二个转码任务。
+    if (_exportBusy) {
+      return const MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>['已有导出任务正在进行'],
+        cancelled: false,
+      );
+    }
+    _exportBusy = true;
+    _exportProgressText = '准备导出：${track.displayTitle}';
+    notifyListeners();
+    try {
+      final bool isMp3 = isMp3MusicPath(track.path);
+      final bool saved = await MusicExportPlatform.exportSingleMp3(
+        sourcePath: track.path,
+        fileName: musicMp3ExportFileName(track),
+        transcode: !isMp3,
+        title: track.displayTitle,
+        artist: track.artist,
+        album: track.album,
+      );
+      return MusicExportResult(
+        savedCount: saved ? 1 : 0,
+        directCount: saved && isMp3 ? 1 : 0,
+        convertedCount: saved && !isMp3 ? 1 : 0,
+        failures: const <String>[],
+        cancelled: !saved,
+      );
+    } on PlatformException catch (error) {
+      return MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>['${track.displayTitle}（${error.message ?? '原生导出失败'}）'],
+        cancelled: false,
+      );
+    } finally {
+      _exportBusy = false;
+      _exportProgressText = '';
+      notifyListeners();
+    }
+  }
+
+  /// 批量导出本地歌曲到用户选定的文件夹；先选一次文件夹，再在后台逐首写出并回传进度。
+  ///
+  /// 已是 MP3 的直接复制，非 MP3 的转成真 MP3；失败项汇总在结果 `failures` 中，不中断后续曲目。
+  Future<MusicExportResult> exportTracksToMp3Folder(
+    List<MusicTrack> tracks,
+  ) async {
+    if (_exportBusy || tracks.isEmpty) {
+      return const MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>['没有可导出的歌曲'],
+        cancelled: false,
+      );
+    }
+    // 选择系统目标文件夹阶段不置 busy 进度条，取消选择直接静默返回。
+    final String? treeUri;
+    try {
+      treeUri = await MusicExportPlatform.pickExportFolder();
+    } on PlatformException catch (error) {
+      return MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>['打开文件夹选择器失败：${error.message ?? ''}'],
+        cancelled: false,
+      );
+    }
+    // 用户放弃选择文件夹时返回取消状态。
+    if (treeUri == null || treeUri.isEmpty) {
+      return const MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>[],
+        cancelled: true,
+      );
+    }
+
+    _exportBusy = true;
+    _exportProgressText = '共 ${tracks.length} 首，准备开始导出…';
+    notifyListeners();
+    // 原生逐首开始处理前推送进度；更新文案通知界面刷新，但不触碰播放状态。
+    MusicExportPlatform.setProgressListener((Map<String, Object?> info) {
+      final int current = (info['index'] as num?)?.toInt() ?? 0;
+      final int total = (info['total'] as num?)?.toInt() ?? tracks.length;
+      final String title = info['title'] as String? ?? '';
+      _exportProgressText = '正在导出 $current/$total：$title';
+      notifyListeners();
+    });
+
+    try {
+      final List<Map<String, Object?>> items = <Map<String, Object?>>[
+        for (final MusicTrack track in tracks)
+          <String, Object?>{
+            'sourcePath': track.path,
+            'fileName': musicMp3ExportFileName(track),
+            'transcode': !isMp3MusicPath(track.path),
+            'title': track.displayTitle,
+            'artist': track.artist,
+            'album': track.album,
+          },
+      ];
+      final Map<String, Object?> summary = await MusicExportPlatform.exportBatchMp3(
+        treeUri: treeUri,
+        items: items,
+      );
+      final int direct = (summary['directCount'] as num?)?.toInt() ?? 0;
+      final int converted = (summary['convertedCount'] as num?)?.toInt() ?? 0;
+      final List<String> failures = <String>[
+        for (final Object? item in (summary['failures'] as List<Object?>? ?? const <Object?>[]))
+          item.toString(),
+      ];
+      return MusicExportResult(
+        savedCount: direct + converted,
+        directCount: direct,
+        convertedCount: converted,
+        failures: failures,
+        cancelled: summary['cancelled'] as bool? ?? false,
+      );
+    } on PlatformException catch (error) {
+      return MusicExportResult(
+        savedCount: 0,
+        directCount: 0,
+        convertedCount: 0,
+        failures: <String>[error.message ?? '批量导出异常中断'],
+        cancelled: false,
+      );
+    } finally {
+      MusicExportPlatform.setProgressListener(null);
+      _exportBusy = false;
+      _exportProgressText = '';
+      notifyListeners();
+    }
+  }
+
+  /// 请求中途取消当前正在进行的 MP3 导出；已写完整的文件保留，正在写的半成品由原生清理。
+  void cancelExport() {
+    if (!_exportBusy) return;
+    unawaited(MusicExportPlatform.cancelExport());
   }
 
   /// 把异常对象整理成用户可读文本；prefix 非空时加在普通异常前面。

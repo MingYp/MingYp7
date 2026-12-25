@@ -58,6 +58,10 @@ class MainActivity : FlutterActivity() {
         if (!flutterEngine.plugins.has(BrowserPlatformPlugin::class.java)) {
             flutterEngine.plugins.add(BrowserPlatformPlugin())
         }
+        // 音乐导出为 MP3 与转码桥：只在主引擎注册，通过 SAF 保存到用户选的位置，不进入独立后台引擎。
+        if (!flutterEngine.plugins.has(MusicExportPlugin::class.java)) {
+            flutterEngine.plugins.add(MusicExportPlugin())
+        }
         // 签到只获得当前主 Activity 的 App 列表/启动能力，不能进入独立计时引擎。
         if (!flutterEngine.plugins.has(CheckinPlatformPlugin::class.java)) {
             flutterEngine.plugins.add(CheckinPlatformPlugin())

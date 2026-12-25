@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_page.dart
-// 职责：音乐工具主页面：本地音频导入与歌词/列表管理、QQ 音乐在线搜索与登录播放、
+// 职责：音乐工具主页面：本地音频导入与歌词/列表管理、本地歌曲导出 MP3（单曲另存/多选批量）、QQ 音乐在线搜索与登录播放、
 //       展示正在播放卡片、切换播放模式与悬浮样式；所有播放状态来自 MusicController 单例。
 // 对外入口：MusicPage。
 // 取舍：页面只读控制器并转发操作，不直接调用通道或数据库；离开页面后播放与通知
@@ -26,7 +26,7 @@ import 'qq_music_domain.dart';
 enum _MusicMenuAction { toggleOverlay, stop }
 
 /// 列表项溢出菜单的动作。
-enum _TrackMenuAction { play, importLyrics, editTiming, delete }
+enum _TrackMenuAction { play, importLyrics, editTiming, exportMp3, delete }
 
 /// 播放模式对应的图标；顺序与枚举值一一对应，界面上与文字提示一起出现。
 IconData _playModeIcon(MusicPlayMode mode) => switch (mode) {
@@ -122,6 +122,157 @@ class _MusicPageState extends State<MusicPage> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ---------------- 本地歌曲导出 MP3 交互状态 ----------------
+
+  /// 是否处于多选导出模式；多选时点整行切换勾选而不是播放。
+  bool _exportSelecting = false;
+
+  /// 多选模式下已勾选的本地歌曲数据库 ID 集合。
+  final Set<int> _exportSelectedIds = <int>{};
+
+  /// 进入或退出多选导出模式；退出时清空已勾选集合避免残留旧选择。
+  void _toggleExportSelectionMode() {
+    setState(() {
+      _exportSelecting = !_exportSelecting;
+      if (!_exportSelecting) _exportSelectedIds.clear();
+    });
+  }
+
+  /// 切换某首歌在导出多选中的勾选状态。
+  void _toggleExportSelected(int trackId) {
+    setState(() {
+      if (!_exportSelectedIds.add(trackId)) _exportSelectedIds.remove(trackId);
+    });
+  }
+
+  /// 全选或取消全选当前本地媒体库歌曲。
+  void _toggleSelectAllForExport(MusicController controller) {
+    final List<MusicTrack> tracks = controller.tracks;
+    setState(() {
+      // 已全选则清空；未全选则把当前所有本地歌曲 ID 放进勾选集合。
+      if (_exportSelectedIds.length == tracks.length) {
+        _exportSelectedIds.clear();
+      } else {
+        _exportSelectedIds
+          ..clear()
+          ..addAll(tracks.map((MusicTrack t) => t.id));
+      }
+    });
+  }
+
+  /// 单曲菜单「导出 MP3」：交给控制器转码或复制，结束后按结果给 SnackBar 或失败明细弹窗。
+  Future<void> _exportSingleTrack(MusicTrack track) async {
+    final MusicController controller = _controller;
+    if (controller.exportBusy) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已有导出任务正在进行，请稍后再试')));
+      return;
+    }
+    final MusicExportResult result = await controller.exportSingleTrackToMp3(track);
+    if (!mounted) return;
+    // 取消选择另存位置时轻提示；成功说明是直接复制还是转码完成。
+    if (result.cancelled) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已取消导出')));
+      return;
+    }
+    if (result.savedCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.convertedCount > 0
+                ? '已转成真正的 MP3 并保存：${musicMp3ExportFileName(track)}'
+                : '已导出 MP3 文件：${musicMp3ExportFileName(track)}',
+          ),
+        ),
+      );
+      return;
+    }
+    await _showExportResultDialog(
+      title: '导出失败',
+      lines: result.failures.isEmpty ? <String>['未能完成 MP3 导出'] : result.failures,
+    );
+  }
+
+  /// 多选导出：先弹说明确认目标格式，再让控制器打开系统选文件夹并批量写出。
+  Future<void> _runBatchExport(MusicController controller) async {
+    final List<MusicTrack> selected = <MusicTrack>[
+      for (final MusicTrack track in controller.tracks)
+        // 按当前本地列表顺序保留选中项，导出进度顺序与用户看到的一致。
+        if (_exportSelectedIds.contains(track.id)) track,
+    ];
+    if (selected.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先勾选要导出的歌曲')));
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text('导出 ${selected.length} 首为 MP3'),
+        content: const Text(
+          '下一步请选择手机里的一个保存文件夹（例如「下载」或「Music」目录）。\n\n'
+          '· 原本就是 MP3 的歌直接无损复制；\n'
+          '· 非 MP3 格式会转码为真正的 MP3（保留标题/歌手/封面标签），耗时稍长。\n'
+          '导出过程中可以随时取消，已导完的文件会保留。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('选择保存文件夹'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+
+    final MusicExportResult result = await controller.exportTracksToMp3Folder(selected);
+    if (!mounted) return;
+    // 批量流程结束后退出多选模式，界面回到正常播放列表。
+    setState(() {
+      _exportSelecting = false;
+      _exportSelectedIds.clear();
+    });
+    final String summary =
+        '${result.cancelled ? '已取消导出，本次已保存' : '导出完成，共保存'} ${result.savedCount} 首 MP3'
+        '（直接复制 ${result.directCount} 首，转码 ${result.convertedCount} 首）。';
+    if (result.hasFailures) {
+      await _showExportResultDialog(
+        title: result.cancelled ? '导出已取消' : '部分歌曲未导出',
+        lines: <String>[summary, '', '未导出的歌曲：', ...result.failures],
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(summary)));
+    }
+  }
+
+  /// 展示导出失败或部分失败明细的可滚动对话框。
+  Future<void> _showExportResultDialog({
+    required String title,
+    required List<String> lines,
+  }) {
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(child: Text(lines.join('\n'))),
+        actions: <Widget>[
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 显示或关闭悬浮窗；未播放歌曲时先提示选歌，避免挂出一个空悬浮窗。
@@ -457,17 +608,103 @@ class _MusicPageState extends State<MusicPage> {
                 Expanded(
                   child: AppSectionTitle('播放列表（${controller.tracks.length}）'),
                 ),
-                // 列表标题旁保留导入入口，长列表滚到底时也不用回顶部。
+                // 列表标题旁保留导入与多选导出入口，长列表滚到底时也不用回顶部。
                 TextButton.icon(
-                  onPressed: controller.busy ? null : _importMusic,
+                  onPressed: controller.busy || controller.exportBusy
+                      ? null
+                      : _importMusic,
                   icon: const Icon(Icons.playlist_add, size: 20),
                   label: const Text('导入'),
+                ),
+                TextButton.icon(
+                  onPressed: controller.busy || controller.exportBusy
+                      ? null
+                      : _toggleExportSelectionMode,
+                  icon: Icon(
+                    _exportSelecting ? Icons.close : Icons.file_download_outlined,
+                    size: 20,
+                  ),
+                  label: Text(_exportSelecting ? '退出' : '导出 MP3'),
                 ),
               ],
             ),
           ),
+          // 多选导出工具条：勾选计数、全选、取消和一键导出所选按钮。
+          if (_exportSelecting) ...<Widget>[
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '已选 ${_exportSelectedIds.length}/${controller.tracks.length} 首',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _toggleSelectAllForExport(controller),
+                          child: Text(
+                            _exportSelectedIds.length == controller.tracks.length
+                                ? '取消全选'
+                                : '全选',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed:
+                            (controller.exportBusy || _exportSelectedIds.isEmpty)
+                            ? null
+                            : () => unawaited(_runBatchExport(controller)),
+                        icon: const Icon(Icons.download, size: 20),
+                        label: Text('导出所选为 MP3（${_exportSelectedIds.length}）'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          // 导出或转码进行时展示进度卡与取消按钮（单曲导出和多选导出共用）。
+          if (controller.exportBusy) ...<Widget>[
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      controller.exportProgressText.isEmpty
+                          ? '正在导出 MP3…'
+                          : controller.exportProgressText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    const LinearProgressIndicator(),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: controller.cancelExport,
+                        child: const Text('取消导出'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
-          // 按下标逐首渲染，点击时把同一份列表下标交给控制器播放。
+          // 按下标逐首渲染；正常模式点击播放，多选模式点击切换勾选。
           for (int index = 0; index < controller.tracks.length; index++)
             _TrackTile(
               track: controller.tracks[index],
@@ -476,7 +713,16 @@ class _MusicPageState extends State<MusicPage> {
               onImportLyrics: () => _importLyrics(controller.tracks[index]),
               onEditLyricsTiming: () =>
                   _openLyricsTiming(controller.tracks[index]),
+              onExportMp3: () =>
+                  unawaited(_exportSingleTrack(controller.tracks[index])),
               onDelete: () => _confirmDelete(controller.tracks[index]),
+              exportSelectionMode: _exportSelecting,
+              exportSelected: _exportSelectedIds.contains(
+                controller.tracks[index].id,
+              ),
+              onToggleExportSelect: () => _toggleExportSelected(
+                controller.tracks[index].id,
+              ),
             ),
         ],
       );
@@ -1264,14 +1510,18 @@ class _OverlayPanel extends StatelessWidget {
 // #region 播放列表项
 /// 单首歌曲所在行：封面、标题、歌手/专辑/时长、溢出菜单（播放、歌词导入与校准、删除）。
 class _TrackTile extends StatelessWidget {
-  /// 构造列表项；下标用于播放，菜单可导入/校准歌词或删除。
+  /// 构造列表项；下标用于播放，菜单可导出 MP3、导入/校准歌词或删除，也支持多选模式。
   const _TrackTile({
     required this.track,
     required this.controller,
     required this.onPlay,
     required this.onImportLyrics,
     required this.onEditLyricsTiming,
+    required this.onExportMp3,
     required this.onDelete,
+    required this.exportSelectionMode,
+    required this.exportSelected,
+    required this.onToggleExportSelect,
   });
 
   /// 歌曲数据。
@@ -1289,10 +1539,22 @@ class _TrackTile extends StatelessWidget {
   /// 菜单「校准歌词时间」时执行，打开逐句时间校准页。
   final VoidCallback onEditLyricsTiming;
 
+  /// 菜单「导出 MP3」时执行。
+  final VoidCallback onExportMp3;
+
   /// 菜单「删除」时执行，确认流程由页面负责。
   final VoidCallback onDelete;
 
-  /// 列表项布局；当前歌曲高亮，正在播放时封面叠加跳动图标。
+  /// 是否处于导出多选模式；为 true 时点行切换勾选而非播放。
+  final bool exportSelectionMode;
+
+  /// 当前歌曲是否已被勾选。
+  final bool exportSelected;
+
+  /// 切换当前歌曲勾选状态的回调。
+  final VoidCallback onToggleExportSelect;
+
+  /// 列表项布局；当前歌曲高亮，正在播放时封面叠加跳动图标；多选模式前置勾选框。
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -1304,16 +1566,26 @@ class _TrackTile extends StatelessWidget {
         : '';
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
+      color: exportSelectionMode && exportSelected
+          ? colors.secondaryContainer.withValues(alpha: 0.45)
+          : null,
       child: ListTile(
         contentPadding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-        // 点整行播放；忙碌中禁用，防止导入列表变化时触发旧下标。
-        onTap: controller.busy ? null : onPlay,
-        leading: _MusicCover(
-          coverPath: track.coverPath,
-          size: 48,
-          showPlaying: selected && controller.playing,
-          highlighted: selected,
-        ),
+        // 多选模式下点行只切勾选；普通模式忙碌时禁用播放。
+        onTap: exportSelectionMode
+            ? onToggleExportSelect
+            : (controller.busy ? null : onPlay),
+        leading: exportSelectionMode
+            ? Checkbox(
+                value: exportSelected,
+                onChanged: (_) => onToggleExportSelect(),
+              )
+            : _MusicCover(
+                coverPath: track.coverPath,
+                size: 48,
+                showPlaying: selected && controller.playing,
+                highlighted: selected,
+              ),
         title: Text(
           track.displayTitle,
           maxLines: 1,
@@ -1331,7 +1603,15 @@ class _TrackTile extends StatelessWidget {
             color: colors.onSurfaceVariant,
           ),
         ),
-        trailing: PopupMenuButton<_TrackMenuAction>(
+        // 多选模式隐藏右侧菜单避免误触导出/删除；普通模式展示完整歌曲操作。
+        trailing: exportSelectionMode
+            ? Icon(
+                exportSelected
+                    ? Icons.check_circle
+                    : Icons.radio_button_unchecked,
+                color: exportSelected ? colors.primary : colors.outline,
+              )
+            : PopupMenuButton<_TrackMenuAction>(
           tooltip: '歌曲操作',
           onSelected: (_TrackMenuAction action) {
             switch (action) {
@@ -1344,6 +1624,9 @@ class _TrackTile extends StatelessWidget {
               // 校准时间进入独立编辑页，可逐句填写或取当前播放进度。
               case _TrackMenuAction.editTiming:
                 onEditLyricsTiming();
+              // 导出 MP3 交给页面处理另存位置与转码反馈。
+              case _TrackMenuAction.exportMp3:
+                onExportMp3();
               // 删除会先弹确认框。
               case _TrackMenuAction.delete:
                 onDelete();
@@ -1380,6 +1663,15 @@ class _TrackTile extends StatelessWidget {
                   dense: true,
                 ),
               ),
+            const PopupMenuItem<_TrackMenuAction>(
+              value: _TrackMenuAction.exportMp3,
+              child: ListTile(
+                leading: Icon(Icons.file_download_outlined),
+                title: Text('导出 MP3'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+              ),
+            ),
             const PopupMenuItem<_TrackMenuAction>(
               value: _TrackMenuAction.delete,
               child: ListTile(

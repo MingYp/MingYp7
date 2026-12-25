@@ -3,7 +3,8 @@
 // 职责：音乐工具的纯数据模型与纯函数——歌曲元数据、播放模式、悬浮样式、
 //       文件名解析与时长格式化；不读写文件、不依赖 Flutter、不访问平台通道。
 // 对外入口：MusicTrack、MusicOverlayStyle、MusicPlayMode、allowedMusicExtensions、
-//           parseTrackFileName、formatMusicDuration、sanitizeMusicFileName。
+//           parseTrackFileName、formatMusicDuration、sanitizeMusicFileName、
+//           isMp3MusicPath、musicMp3ExportFileName、MusicExportResult。
 // 取舍：播放状态与媒体库持久化分别放在控制器和仓库里，本文件只保留可单测的值对象；
 //       文件名字段只作为缺少标签时的兜底，不把猜测结果写回用户文件。
 // ─────────────────────────────────────────────────────────────
@@ -195,6 +196,52 @@ String sanitizeMusicFileName(String name) {
   );
   // 清理后为空说明原名只有非法字符或空白，用 audio 作为保底文件名。
   return cleaned.isEmpty ? 'audio' : cleaned;
+}
+// #endregion
+
+// #region 导出 MP3 的纯规则与结果值对象
+/// 判断本地音频路径是否已经是 MP3（是则导出直接复制，不重编码损失音质）。
+bool isMp3MusicPath(String path) => path.toLowerCase().endsWith('.mp3');
+
+/// 生成导出用的 MP3 文件名：`歌手 - 标题.mp3`（清理非法字符并限制长度，保证以 `.mp3` 结尾）。
+String musicMp3ExportFileName(MusicTrack track) {
+  final String artistPart = track.artist.trim();
+  final String rawBase = artistPart.isEmpty
+      ? sanitizeMusicFileName(track.displayTitle)
+      : '${sanitizeMusicFileName(artistPart)} - ${sanitizeMusicFileName(track.displayTitle)}';
+  // 预留 .mp3 扩展名长度后截断过长名称，避免部分 SAF 提供器拒绝超长文件名。
+  final String base = rawBase.length > 110 ? rawBase.substring(0, 110).trim() : rawBase;
+  return '$base.mp3';
+}
+
+/// 一次导出任务的结果汇总（单曲或批量共用），页面只按字段生成提示文案。
+class MusicExportResult {
+  /// 构造导出结果；各计数与失败明细已由控制器汇总好。
+  const MusicExportResult({
+    required this.savedCount,
+    required this.directCount,
+    required this.convertedCount,
+    required this.failures,
+    required this.cancelled,
+  });
+
+  /// 成功写入目标位置的 MP3 文件总数（等于 directCount + convertedCount）。
+  final int savedCount;
+
+  /// 源文件本身即 MP3、直接复制的首数。
+  final int directCount;
+
+  /// 源文件非 MP3、经解码再 LAME 编码转成真 MP3 的首数。
+  final int convertedCount;
+
+  /// 导出失败的明细（每条形如 `标题（原因）`）；空列表表示零失败。
+  final List<String> failures;
+
+  /// 用户是否取消了系统保存位置选择或点了中途取消。
+  final bool cancelled;
+
+  /// 是否存在任何失败文件；用于决定是否弹出明细对话框。
+  bool get hasFailures => failures.isNotEmpty;
 }
 // #endregion
 
