@@ -4,7 +4,8 @@
 //       转发播放/歌词导入/删除/悬浮窗命令，并处理 QQ 在线搜索、取链降级、链接过期重取与歌词封面补齐。
 // 对外入口：MusicController.instance、initialize、importFiles、importLyrics、deleteTrack、
 //           playIndex、playOnlineIndex、searchOnline、loadMoreOnline、applyQqCookie、syncQqCookieFromBrowser、logoutQq、
-//           onlineDisplayTrack、onlineCoverPath、isOnlineResolving、toggle、next、previous、seek、stop、
+//           onlineDisplayTrack、onlineCoverPath、isOnlineResolving、downloadOnlineSong、
+//           isOnlineDownloading、isOnlineDownloaded、toggle、next、previous、seek、stop、
 //           setPlayMode、setOverlayStyle、showOverlay、hideOverlay。
 // 取舍：控制器是应用级单例，页面销毁后仍保留状态；真正的播放与通知由原生
 //       前台服务负责，因此离开工具页、锁屏或划走任务后音乐继续播放。
@@ -13,6 +14,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -35,6 +37,7 @@ typedef _ResolvedOnlineStream = ({
   String url,
   Map<String, String> headers,
   String qualityLabel,
+  String filename,
   int fetchedAtMs,
 });
 
@@ -188,6 +191,15 @@ class MusicController extends ChangeNotifier {
   /// 上一次状态快照里的曲目 path；切到不同歌曲时重置单曲重试配额。
   String? _lastSnapshotTrackPath;
 
+  /// 最近一次原生在线拉流错误的 what/extra 代码，拼进最终失败原因方便定位防盗链或解码问题。
+  String _lastNativePlayError = '';
+
+  /// 已下载到本地库的在线歌曲映射：songmid → 本地音频文件路径（持久化在 music_prefs）。
+  final Map<String, String> _onlineDownloadPaths = <String, String>{};
+
+  /// 正在下载音频或歌词入库的 songmid 集合，防止同一首歌并发重复下载。
+  final Set<String> _onlineDownloadingMids = <String>{};
+
   /// 正在执行「取链后开播/跳过错曲」任务的 path 集合，避免原生事件重复触发并发跳曲。
   final Set<String> _onlineItemJobs = <String>{};
 
@@ -324,6 +336,21 @@ class MusicController extends ChangeNotifier {
   bool isOnlineResolving(String trackPath) =>
       _onlineResolvingPaths.contains(trackPath);
 
+  /// 这首歌是否正在执行下载到本地库流程。
+  bool isOnlineDownloading(QqSong song) =>
+      _onlineDownloadingMids.contains(song.songmid);
+
+  /// 这首歌是否已下载且仍存在于本地媒体库列表中（用户在「本地」页删除后自动变回未下载）。
+  bool isOnlineDownloaded(QqSong song) {
+    final String? path = _onlineDownloadPaths[song.songmid];
+    if (path == null || path.isEmpty) return false;
+    for (final MusicTrack track in _tracks) {
+      // 本地列表里还找得到对应文件路径才算已下载状态。
+      if (track.path == path) return true;
+    }
+    return false;
+  }
+
   /// 当前在线播放曲目是否为试听片段（原生报告的实际可播时长明显短于标称时长时判定）。
   bool get currentOnlineIsTrial {
     // 非在线曲目或未准备完成不做判断。
@@ -380,9 +407,14 @@ class MusicController extends ChangeNotifier {
       final MusicPlayMode mode = await MusicRepository.loadPlayMode();
       final int lines = await MusicRepository.loadLyricsLines();
       final String? storedCookie = await MusicRepository.loadQqCookie();
+      final Map<String, String> downloadMap =
+          await MusicRepository.loadQqDownloadMap();
       _tracks
         ..clear()
         ..addAll(stored);
+      _onlineDownloadPaths
+        ..clear()
+        ..addAll(downloadMap);
       _overlayStyle = style;
       _playMode = mode;
       _lyricsLines = lines;
@@ -472,6 +504,8 @@ class MusicController extends ChangeNotifier {
     if (trackPath != _lastSnapshotTrackPath) {
       _lastSnapshotTrackPath = trackPath;
       _onlineRetryUsed.clear();
+      // 切到不同歌曲时清掉上一首的原生错误码，避免拼到新歌的失败原因里。
+      _lastNativePlayError = '';
     }
     // 在线歌曲真正开始发声后清零连续失败计数，后续单曲异常不会继承前面的失败次数。
     if (_queueOrigin == MusicQueueOrigin.qq && playing) _onlineFailStreak = 0;
@@ -1250,6 +1284,7 @@ class MusicController extends ChangeNotifier {
       url: resolved.url,
       headers: resolved.headers,
       qualityLabel: resolved.qualityLabel,
+      filename: resolved.filename,
       fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
     _onlineStreamCache[song.songmid] = entry;
@@ -1284,6 +1319,9 @@ class MusicController extends ChangeNotifier {
     final QqSong? song = _findOnlineQueueSong(path);
     if (song == null) return;
     final int positionMs = (args['positionMs'] as num?)?.toInt() ?? 0;
+    final int what = (args['what'] as num?)?.toInt() ?? -1;
+    final int extra = (args['extra'] as num?)?.toInt() ?? -1;
+    _lastNativePlayError = '原生拉流错误码 $what/$extra';
     // 还没用过本次重试配额：强制绕开缓存重新取一次地址并从出错位置续播。
     if (!_onlineRetryUsed.contains(path)) {
       _onlineRetryUsed.add(path);
@@ -1303,7 +1341,7 @@ class MusicController extends ChangeNotifier {
       unawaited(
         _skipOnlineAfterFailure(
           failedPath: path,
-          reason: '「${song.title}」重新取链后仍无法播放',
+          reason: '「${song.title}」重取地址后仍无法播放（$_lastNativePlayError）',
         ).whenComplete(() => _onlineItemJobs.remove(path)),
       );
     }
@@ -1345,9 +1383,12 @@ class MusicController extends ChangeNotifier {
       }
     } catch (error) {
       final bool authError = error is QqApiException && error.authError;
+      final String nativeHint = _lastNativePlayError.isEmpty
+          ? ''
+          : '（$_lastNativePlayError）';
       await _skipOnlineAfterFailure(
         failedPath: path,
-        reason: _onlineErrorText(error),
+        reason: '${_onlineErrorText(error)}$nativeHint',
         isAuthError: authError,
       );
     } finally {
@@ -1517,6 +1558,81 @@ class MusicController extends ChangeNotifier {
       } catch (_) {
         // 预取失败无需打扰用户；播放到这首时会重新尝试并按规则跳过。
       }
+    }
+  }
+
+  /// 下载一首在线歌曲到私有音乐目录，并把同步歌词一并写入本地媒体库，自动出现在「本地」页。
+  ///
+  /// 返回 true 表示音频已入库（歌词若接口无数据则歌词为空，不影响音频导入）；失败返回 false 并写入 `_error`。
+  Future<bool> downloadOnlineSong(QqSong song) async {
+    // 同一首歌正在下载时忽略重复点击。
+    if (_onlineDownloadingMids.contains(song.songmid)) return false;
+    _onlineDownloadingMids.add(song.songmid);
+    _error = null;
+    notifyListeners();
+    String? tempAudioPath;
+    try {
+      // 歌词与音频并行准备：歌词拉取本身不抛异常，超时或失败也只会得到空串。
+      final Future<String> lrcFuture = QqMusicApi.fetchLyrics(
+        song.songmid,
+        cookie: _qqCookie,
+      );
+      final _ResolvedOnlineStream stream = await _ensureOnlineStream(
+        song,
+        forceRefresh: false,
+      );
+      // 带标准 UA 与 Referer 把音频流下载到临时文件（尚未进入本地媒体库）。
+      final ({String path, String extension}) downloaded =
+          await QqMusicApi.downloadStreamAudio(
+            QqResolvedStream(
+              url: stream.url,
+              headers: stream.headers,
+              qualityLabel: stream.qualityLabel,
+              filename: stream.filename,
+            ),
+            song.songmid,
+          );
+      tempAudioPath = downloaded.path;
+      final String lrc = (await lrcFuture).trim();
+      final String originalName =
+          '${sanitizeMusicFileName(song.artist)} - '
+          '${sanitizeMusicFileName(song.title)}.${downloaded.extension}';
+      // 复用现有导入流程：复制到私有 music 目录、原生读标签与内嵌封面、写 music_tracks（含 lrc）。
+      final MusicTrack imported = await MusicRepository.importFile(
+        sourcePath: tempAudioPath,
+        originalName: originalName,
+        lrc: lrc.isEmpty ? null : lrc,
+      );
+      // 记录 songmid 与本地路径的映射供在线页显示「已下载」，映射写盘失败不影响已入库的歌曲。
+      _onlineDownloadPaths[song.songmid] = imported.path;
+      try {
+        await MusicRepository.saveQqDownloadMap(_onlineDownloadPaths);
+      } catch (_) {
+        // 映射只是展示缓存，下次仍可正常播放本地歌。
+      }
+      if (lrc.isNotEmpty) _onlineLrcCache[song.songmid] = lrc;
+      // 刷新内存中的本地媒体库列表；正在播本地队列时同步给原生（在线队列由 _syncQueue 内部跳过）。
+      await _reloadTracks();
+      if (currentPath != null) await _syncQueue();
+      return true;
+    } catch (error) {
+      _error = '下载失败：${_onlineErrorText(error)}';
+      notifyListeners();
+      return false;
+    } finally {
+      // 清理临时下载文件（importFile 已完成私有目录复制，源临时文件不再需要）。
+      final String? tempPath = tempAudioPath;
+      if (tempPath != null) {
+        // 临时清理失败只留系统缓存目录，不覆盖下载结果。
+        try {
+          final File file = File(tempPath);
+          if (await file.exists()) await file.delete();
+        } catch (_) {
+          // 忽略清理异常。
+        }
+      }
+      _onlineDownloadingMids.remove(song.songmid);
+      notifyListeners();
     }
   }
 

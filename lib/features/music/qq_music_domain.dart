@@ -3,8 +3,8 @@
 // 职责：QQ 音乐在线搜索、Cookie、g_tk、播放地址与歌词响应的纯数据模型和纯解析函数。
 // 对外入口：QqSong、QqSearchResult、QqStreamLink、QqVkeyParseResult、parseQqSearchJson、
 //           parseCookieHeader、serializeCookieMap、isQqLoginCookie、qqCookieDisplayLabel、
-//           extractQqNumericUin、computeQqGtk、qqMp3VkeyFilenames、parseQqVkeyJson、
-//           decodeQqLyricJson、qqCoverUrlForAlbum、stripHtmlTags。
+//           extractQqNumericUin、computeQqGtk、qqMp3VkeyFilenames、qqMediaMidVkeyFilenames、
+//           pickBestQqStreamLink、parseQqVkeyJson、decodeQqLyricJson、qqCoverUrlForAlbum、stripHtmlTags。
 // 取舍：本文件只做字符串/JSON 变换，不联网、不读写文件或数据库，也不依赖 Flutter；
 //       网络请求与封面落盘统一放在 qq_music_api.dart。
 // ─────────────────────────────────────────────────────────────
@@ -324,9 +324,25 @@ int computeQqGtk(String seed) {
 // #endregion
 
 // #region 播放地址与歌词解析
-/// 生成按 320k、128k 顺序请求的 MP3 文件名列表，用于 CgiGetVkey 的 filename 参数。
-List<String> qqMp3VkeyFilenames(String songmid) {
-  return <String>['M800$songmid.mp3', 'M500$songmid.mp3'];
+/// 生成按 320k、128k 顺序请求的 MP3 文件名列表（传入的应是真实 media_mid，不一定是 songmid）。
+List<String> qqMp3VkeyFilenames(String mediaMid) {
+  return <String>['M800$mediaMid.mp3', 'M500$mediaMid.mp3'];
+}
+
+/// 从候选链接里挑最优音质的一条：320k 优先，其次 128k，最后服务端默认流；列表为空返回 null。
+QqStreamLink? pickBestQqStreamLink(List<QqStreamLink> links) {
+  if (links.isEmpty) return null;
+  final List<QqStreamLink> sorted = List<QqStreamLink>.of(links)
+    ..sort((QqStreamLink a, QqStreamLink b) => _streamQualityRank(a.filename).compareTo(_streamQualityRank(b.filename)));
+  return sorted.first;
+}
+
+/// 文件名对应的优先级权重：数字越小优先级越高。
+int _streamQualityRank(String filename) {
+  final String upper = filename.toUpperCase();
+  if (upper.startsWith('M800')) return 0;
+  if (upper.startsWith('M500')) return 1;
+  return 2;
 }
 
 /// 从文件名前缀推断音质展示名（如 M800 → 320k、M500 → 128k）。

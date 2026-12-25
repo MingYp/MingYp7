@@ -1,11 +1,11 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/qq_music_api.dart
-// 职责：QQ 音乐在线接口网络封装与封面本地缓存：关键词搜索、按 320k→128k 顺序解析播放流、
-//       获取并解码在线歌词、下载封面到应用私有 music_covers 目录。
-// 对外入口：QqMusicApi.searchSongs / resolvePlayStream / fetchLyrics / cacheCoverImage、
-//           QqResolvedStream、QqApiException。
-// 取舍：直接使用 dart:io HttpClient，不新增第三方 HTTP 依赖；Cookie 只发给 QQ 接口域名，
-//       传给原生媒体播放器拉流的请求头只带 Referer 与 User-Agent；接口 JSON 解析全部交给纯 domain。
+// 职责：QQ 音乐在线接口网络封装与文件下载：关键词搜索、真实 media_mid 解析、按 320k→128k 顺序解析播放流、
+//       获取在线歌词、下载音频到临时文件（供导入本地库）与下载封面缓存。
+// 对外入口：QqMusicApi.searchSongs / resolvePlayStream / resolveMediaMid / fetchLyrics /
+//           downloadStreamAudio / cacheCoverImage、QqResolvedStream、QqApiException。
+// 取舍：直接使用 dart:io HttpClient，不新增第三方 HTTP 依赖；Cookie 只发给 QQ 接口域名；
+//       传给原生 MediaPlayer 的流请求头只保留 Referer，下载流另带标准 UA；JSON 解析交给纯 domain。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:convert';
@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'music_domain.dart';
 import 'qq_music_domain.dart';
 
 /// 可供原生播放器直接播放的已解析在线流；url 为临时地址，不持久化到数据库。
@@ -118,6 +119,102 @@ class QqMusicApi {
     }
   }
 
+  /// songmid → 真实 media_mid 内存缓存；QQ 的列表 songmid 与文件名用 media_mid 经常不同，不能混用。
+  static final Map<String, String> _mediaMidCache = <String, String>{};
+
+  /// 查询歌曲详情拿到真实 `media_mid`（用于拼 M800/M500 文件名）；失败回退 songmid 本身。
+  static Future<String> resolveMediaMid(
+    String songmid, {
+    String cookie = '',
+  }) async {
+    final String mid = songmid.trim();
+    final String? cached = _mediaMidCache[mid];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final Uri uri = Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg', <String, String>{
+      'format': 'json',
+      'inCharset': 'utf8',
+      'outCharset': 'utf-8',
+      'notice': '0',
+      'platform': 'yqq.json',
+      'needNewCode': '0',
+    });
+    final Map<String, Object?> payload = <String, Object?>{
+      'comm': <String, Object?>{
+        'ct': 24,
+        'cv': 0,
+        'format': 'json',
+        'platform': 'yqq.json',
+      },
+      'req_0': <String, Object?>{
+        'module': 'music.pf_song_detail_svr',
+        'method': 'get_song_detail_yqq',
+        'param': <String, Object?>{'song_type': 0, 'song_mid': mid},
+      },
+    };
+    // 详情查询失败不抛异常，回退 songmid 再尝试取链，保证网络抖动时仍有兜底。
+    try {
+      final HttpClientRequest request = await _client
+          .postUrl(uri)
+          .timeout(const Duration(seconds: 10));
+      _applyHeaders(
+        request,
+        cookie: cookie,
+        extra: const <String, String>{
+          'Content-Type': 'application/json; charset=utf-8',
+          'Origin': 'https://y.qq.com',
+        },
+      );
+      request.write(jsonEncode(payload));
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final List<int> bytes = await _readResponseBytes(response);
+      if (response.statusCode != HttpStatus.ok) return mid;
+      final Object? decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+      if (decoded is Map<String, dynamic>) {
+        final Map<String, dynamic> req0 =
+            decoded['req_0'] is Map<String, dynamic>
+            ? decoded['req_0'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final Map<String, dynamic> data =
+            req0['data'] is Map<String, dynamic>
+            ? req0['data'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final Map<String, dynamic> track =
+            data['track_info'] is Map<String, dynamic>
+            ? data['track_info'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final Map<String, dynamic> file =
+            track['file'] is Map<String, dynamic>
+            ? track['file'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final String mediaMid = (file['media_mid'] as String?)?.trim() ?? '';
+        if (mediaMid.isNotEmpty) {
+          _mediaMidCache[mid] = mediaMid;
+          return mediaMid;
+        }
+      }
+      return mid;
+    } catch (_) {
+      return mid;
+    }
+  }
+
+  /// 计算 QQ 网页官方顺序的 g_tk 种子：qqmusic_key 优先，其次 p_skey、skey、qm_keyst。
+  static String _gtkSeed(Map<String, String> cookies) {
+    // 顺序与 QQ 网页 vendor 脚本保持一致；写反成 p_skey 优先会导致 musicu 报 invalidq。
+    final List<String> order = <String>[
+      cookies['qqmusic_key'] ?? '',
+      cookies['p_skey'] ?? '',
+      cookies['skey'] ?? '',
+      cookies['qm_keyst'] ?? '',
+    ];
+    for (final String candidate in order) {
+      if (candidate.trim().isNotEmpty) return candidate.trim();
+    }
+    return '';
+  }
+
   /// 解析一首歌的在线播放流；优先 320k MP3，其次 128k MP3，最后让服务端返回默认可播流。
   ///
   /// 未拿到任何地址时抛 [QqApiException]，其中包含「无版权/需会员」或「重新登录」原因。
@@ -132,11 +229,10 @@ class QqMusicApi {
     }
     final Map<String, String> cookies = parseCookieHeader(cookie);
     final String uin = extractQqNumericUin(cookies);
-    final String seed = (cookies['p_skey']?.isNotEmpty ?? false)
-        ? cookies['p_skey']!
-        : (cookies['qqmusic_key'] ?? cookies['qm_keyst'] ?? '');
-    final int gtk = computeQqGtk(seed);
-    final List<String> filenames = qqMp3VkeyFilenames(mid);
+    final int gtk = computeQqGtk(_gtkSeed(cookies));
+    // 先拿真实 media_mid 再拼文件名，避免用 songmid 拼出不存在或无法播放的文件。
+    final String mediaMid = await resolveMediaMid(mid, cookie: cookie);
+    final List<String> filenames = qqMp3VkeyFilenames(mediaMid);
 
     // 第一轮按明确的 M800 / M500 文件名请求，对应 320k → 128k 自动降级顺序。
     final QqVkeyParseResult first = await _requestVkey(
@@ -146,8 +242,9 @@ class QqMusicApi {
       uin: uin,
       gtk: gtk,
     );
-    if (first.links.isNotEmpty) {
-      return _toResolvedStream(first.links.first);
+    final QqStreamLink? firstBest = pickBestQqStreamLink(first.links);
+    if (firstBest != null) {
+      return _toResolvedStream(firstBest);
     }
 
     // 第一轮为空且非登录态错误时，再请求一次服务端默认流（有时 MP3 文件名规则与实际 media_mid 不同）。
@@ -162,8 +259,9 @@ class QqMusicApi {
           uin: uin,
           gtk: gtk,
         );
-        if (second.links.isNotEmpty) {
-          return _toResolvedStream(second.links.first);
+        final QqStreamLink? secondBest = pickBestQqStreamLink(second.links);
+        if (secondBest != null) {
+          return _toResolvedStream(secondBest);
         }
       } on QqApiException catch (error) {
         // 兜底请求网络失败时把失败信息转成无链接原因继续走下方提示。
@@ -191,10 +289,8 @@ class QqMusicApi {
     final String mid = songmid.trim();
     if (mid.isEmpty || mid.startsWith('id_')) return '';
     final Map<String, String> cookies = parseCookieHeader(cookie);
-    final String seed = (cookies['p_skey']?.isNotEmpty ?? false)
-        ? cookies['p_skey']!
-        : (cookies['qqmusic_key'] ?? '');
-    final int gtk = computeQqGtk(seed);
+    // 与取链保持同一套官方 g_tk 种子优先级，避免部分带歌词接口也误判登录态。
+    final int gtk = computeQqGtk(_gtkSeed(cookies));
     final Uri uri = Uri.https('c.y.qq.com', '/lyric/fcgi-bin/fcg_query_lyric_new.fcg', <String, String>{
       'songmid': mid,
       'g_tk': '$gtk',
@@ -319,17 +415,81 @@ class QqMusicApi {
     }
   }
 
-  /// 把 domain 解析出的链接包装成带拉流请求头的结果。
+  /// 把 domain 解析出的链接包装成带拉流请求头的结果；原生 MediaPlayer 只带 Referer，避免自定义 UA 头冲突。
   static QqResolvedStream _toResolvedStream(QqStreamLink link) {
     return QqResolvedStream(
       url: link.url,
-      headers: const <String, String>{
-        'Referer': referer,
-        'User-Agent': userAgent,
-      },
+      headers: const <String, String>{'Referer': referer},
       qualityLabel: link.qualityLabel,
       filename: link.filename,
     );
+  }
+
+  /// 把一条已解析在线流完整下载到临时目录文件（带标准 UA 与 Referer），返回文件路径与真实扩展名。
+  ///
+  /// 非 200、内容过小或扩展名不在本地导入白名单时删除半成品并抛 [QqApiException]；临时文件由调用方清理。
+  static Future<({String path, String extension})> downloadStreamAudio(
+    QqResolvedStream stream,
+    String songmid,
+  ) async {
+    // 用接口返回的文件名推断扩展名；没有时按 mp3 兜底。
+    final String rawExt = p.extension(stream.filename).replaceFirst('.', '').toLowerCase();
+    final String ext = rawExt.isEmpty ? 'mp3' : rawExt;
+    if (!allowedMusicExtensions.contains(ext)) {
+      throw QqApiException('接口返回了暂不支持的音频格式 .$ext，无法导入本地库');
+    }
+    final Directory tempDir = await getTemporaryDirectory();
+    final File target = File(
+      p.join(tempDir.path, 'qq_dl_${DateTime.now().microsecondsSinceEpoch}_${songmid.hashCode.abs()}.$ext'),
+    );
+    // 网络与文件写入异常统一清理临时半成品后再抛出可读错误。
+    try {
+      final HttpClientRequest request = await _client
+          .getUrl(Uri.parse(stream.url))
+          .timeout(const Duration(seconds: 15));
+      // 下载流同时携带标准 UA 与 Referer（Cookie 不发给 CDN 域名）。
+      request.headers.set(HttpHeaders.userAgentHeader, userAgent);
+      request.headers.set(
+        HttpHeaders.refererHeader,
+        stream.headers['Referer'] ?? referer,
+      );
+      final HttpClientResponse response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        throw QqApiException('音频下载被拒（HTTP ${response.statusCode}），可能是链接已过期或无下载权限');
+      }
+      // 以流方式直接落盘，避免整首无损或大文件全量驻留内存；单段空闲超 45 秒判超时。
+      final IOSink sink = target.openWrite();
+      try {
+        await response.timeout(const Duration(seconds: 45)).pipe(sink);
+      } finally {
+        await sink.close();
+      }
+      final int length = await target.length();
+      // 真实歌曲（哪怕 30 秒试听）也有几百 KB，过小文件视为错误页或空流。
+      if (length < 10 * 1024) {
+        throw QqApiException('下载到的音频文件异常过小（$length 字节），可能被防盗链拦截');
+      }
+      return (path: target.path, extension: ext);
+    } on QqApiException {
+      await _deleteQuietly(target);
+      rethrow;
+    } catch (error) {
+      await _deleteQuietly(target);
+      throw QqApiException('下载音频失败：请检查网络（$error）');
+    }
+  }
+
+  /// 尽力删除临时文件；删除失败只忽略，不影响主流程结果或错误返回。
+  static Future<void> _deleteQuietly(File file) async {
+    // 清理动作独立捕获异常。
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // 系统后续会自动清理临时目录残留。
+    }
   }
 
   /// 发送 GET 请求并把 UTF-8 文本返回；非 200 状态码抛 QqApiException。

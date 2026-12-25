@@ -4,11 +4,13 @@
 //       保存用户导入的歌词、写入 music.db，以及删除歌曲时清理私有文件。
 // 对外入口：MusicRepository.loadTracks / importFile / saveLyrics / deleteTrack /
 //           loadOverlayStyle / saveOverlayStyle / loadPlayMode / savePlayMode /
-//           loadLyricsLines / saveLyricsLines / loadQqCookie / saveQqCookie / clearQqCookie。
+//           loadLyricsLines / saveLyricsLines / loadQqCookie / saveQqCookie / clearQqCookie /
+//           loadQqDownloadMap / saveQqDownloadMap。
 // 取舍：导入后只引用应用自己的副本，卸载前一直保留，不依赖系统选择器的临时 URI；
 //       标签读取失败不阻断导入，用文件名兜底，避免一首坏标签让整批文件都失败。
 // ─────────────────────────────────────────────────────────────
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -45,6 +47,7 @@ class MusicRepository {
   static Future<MusicTrack> importFile({
     required String sourcePath,
     required String originalName,
+    String? lrc,
   }) async {
     // 系统选择器偶尔会给出已被提供方删除的路径，先确认源文件仍存在。
     final File source = File(sourcePath);
@@ -85,6 +88,7 @@ class MusicRepository {
       final String artist = _text(metadata['artist']).isEmpty
           ? guessed.artist
           : _text(metadata['artist']);
+      final String cleanLrc = lrc?.trim() ?? '';
       final MusicTrack draft = MusicTrack(
         id: 0,
         path: destination.path,
@@ -96,8 +100,8 @@ class MusicRepository {
         coverPath: _text(metadata['coverPath']).isEmpty
             ? null
             : _text(metadata['coverPath']),
-        // Android 选择器返回的是缓存副本路径，找不到原目录的同名歌词；改为在歌曲菜单显式导入。
-        lrc: null,
+        // 本地选择器导入没有附带歌词，在线下载则把同步拉到的 LRC 一并写入库。
+        lrc: cleanLrc.isEmpty ? null : cleanLrc,
         addedAt: DateTime.now().millisecondsSinceEpoch,
       );
       final Database database = await MusicDatabase.instance();
@@ -198,6 +202,31 @@ class MusicRepository {
       whereArgs: <Object?>['qq_cookie'],
     );
   }
+
+  /// 读取已下载在线歌曲的 songmid → 本地文件路径映射；用于在线页标记「已下载」并在删本地歌后自动失效。
+  static Future<Map<String, String>> loadQqDownloadMap() async {
+    final String? raw = await _readPref('qq_downloaded_paths');
+    if (raw == null || raw.trim().isEmpty) return <String, String>{};
+    // JSON 损坏时返回空映射，不影响媒体库正常使用。
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return <String, String>{};
+      final Map<String, String> result = <String, String>{};
+      // 只保留值是字符串的合法键值对。
+      decoded.forEach((String key, Object? value) {
+        if (key.isNotEmpty && value is String && value.isNotEmpty) {
+          result[key] = value;
+        }
+      });
+      return result;
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  /// 保存已下载在线歌曲映射到 music_prefs；不升级 music.db 表结构。
+  static Future<void> saveQqDownloadMap(Map<String, String> map) =>
+      _writePref('qq_downloaded_paths', jsonEncode(map));
 
   /// 应用私有音乐目录；不存在时递归创建。
   static Future<Directory> _musicDirectory() async {

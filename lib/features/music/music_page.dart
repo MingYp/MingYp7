@@ -326,6 +326,29 @@ class _MusicPageState extends State<MusicPage> {
     );
   }
 
+  /// 下载在线歌曲和歌词到本地媒体库；已下载过或失败都弹 SnackBar 说明结果。
+  Future<void> _downloadOnlineSong(QqSong song) async {
+    // 本地列表已存在该下载副本时不重复生成第二份，直接提示用户去「本地」页听。
+    if (_controller.isOnlineDownloaded(song)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('「${song.title}」已在「本地」页，可直接离线播放')));
+      return;
+    }
+    final bool ok = await _controller.downloadOnlineSong(song);
+    // 下载过程中页面关闭时不弹提示（入库仍会在后台完成）。
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? '已下载「${song.title}」并连同歌词加入「本地」页'
+              : (_controller.error ?? '下载失败，请稍后重试'),
+        ),
+      ),
+    );
+  }
+
   /// 退出 QQ 登录：只清音乐工具保存的快照，不清 WebView 网页会话。
   Future<void> _logoutQq() async {
     await _controller.logoutQq();
@@ -603,13 +626,13 @@ class _MusicPageState extends State<MusicPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '点任意一首开始播放，本次搜索结果将作为临时队列（不写进本地媒体库）。会员曲能否播整首取决于你的 QQ 账号权限。',
+          '点歌曲开始在线试听（搜索结果作临时队列，不写进本地库）；点右侧下载图标会把歌曲和歌词一起下载并自动加入「本地」页。',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 8),
-        // 按结果顺序渲染列表项；点击下标交给控制器整批设置在线队列。
+        // 按结果顺序渲染列表项；点击行播放在线流，下载按钮单独把音频与歌词入库到本地。
         for (int index = 0; index < controller.onlineResults.length; index++)
           _OnlineResultTile(
             track: controller.onlineDisplayTrack(controller.onlineResults[index]),
@@ -617,6 +640,8 @@ class _MusicPageState extends State<MusicPage> {
             controller: controller,
             onPlay: () =>
                 unawaited(controller.playOnlineIndex(index)),
+            onDownload: () =>
+                unawaited(_downloadOnlineSong(controller.onlineResults[index])),
           ),
         // 还有更多页结果时显示加载更多入口；加载中禁用防重复翻页。
         if (controller.hasMoreOnline)
@@ -1375,12 +1400,13 @@ class _TrackTile extends StatelessWidget {
 // #region 在线搜索结果列表项
 /// QQ 在线搜索结果单首行：封面、标题、歌手/专辑/时长/会员标记与取链加载态。
 class _OnlineResultTile extends StatelessWidget {
-  /// 构造在线结果行；点击整行触发 [onPlay]。
+  /// 构造在线结果行；点击整行触发 [onPlay]，点下载图标触发 [onDownload]。
   const _OnlineResultTile({
     required this.track,
     required this.song,
     required this.controller,
     required this.onPlay,
+    required this.onDownload,
   });
 
   /// 由控制器合并好封面与歌词缓存后的展示对象。
@@ -1389,19 +1415,24 @@ class _OnlineResultTile extends StatelessWidget {
   /// QQ 原始搜索元数据（用于会员曲参考标签）。
   final QqSong song;
 
-  /// 共享音乐控制器，用于判断选中高亮与当前是否正在取链。
+  /// 共享音乐控制器，用于判断选中高亮与当前是否正在取链/下载。
   final MusicController controller;
 
   /// 点击播放回调。
   final VoidCallback onPlay;
 
-  /// 行布局；当前曲目高亮并显示跳动图标，正在取链时尾部显示进度圈。
+  /// 点击下载到本地库回调。
+  final VoidCallback onDownload;
+
+  /// 行布局；尾部放下载状态按钮与在线播放图标按钮。
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme colors = theme.colorScheme;
     final bool selected = controller.currentPath == track.path;
     final bool resolving = controller.isOnlineResolving(track.path);
+    final bool downloading = controller.isOnlineDownloading(song);
+    final bool downloaded = controller.isOnlineDownloaded(song);
     final String duration = track.durationMs > 0
         ? ' · ${formatMusicDuration(track.durationMs)}'
         : '';
@@ -1434,16 +1465,52 @@ class _OnlineResultTile extends StatelessWidget {
             color: colors.onSurfaceVariant,
           ),
         ),
-        trailing: resolving
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2.2),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            // 下载按钮三态：下载中转圈、已下载打勾（提示去本地页）、未下载箭头图标。
+            if (downloading)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                ),
               )
-            : Icon(
-                selected ? Icons.graphic_eq : Icons.play_circle_outline,
-                color: selected ? colors.primary : colors.outline,
+            else if (downloaded)
+              IconButton(
+                onPressed: onDownload,
+                tooltip: '已下载到本地',
+                icon: Icon(Icons.download_done, color: colors.primary),
+              )
+            else
+              IconButton(
+                onPressed: onDownload,
+                tooltip: '下载歌曲和歌词到本地',
+                icon: const Icon(Icons.download_outlined),
               ),
+            // 在线试听图标或取链中进度圈；与下载按钮独立，不互相覆盖。
+            if (resolving && !selected)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            else
+              IconButton(
+                onPressed: onPlay,
+                tooltip: selected ? '正在播放' : '在线试听',
+                icon: Icon(
+                  selected ? Icons.graphic_eq : Icons.play_circle_outline,
+                  color: selected ? colors.primary : colors.outline,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
