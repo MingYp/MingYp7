@@ -140,9 +140,9 @@ class MusicOverlayController extends ChangeNotifier {
   /// 桌面歌词当前是否已展开控制面板。
   bool _desktopExpanded = false;
 
-  /// 屏幕逻辑宽与状态栏下沿逻辑 y 坐标（ready 时原生下发，用于计算状态栏歌词固定坐标）。
+  /// 屏幕逻辑宽与屏幕逻辑总高（ready 时原生下发，用于计算状态栏歌词全屏固定坐标）。
   double _screenWidth = 360.0;
-  double _statusBarBottom = 24.0;
+  double _screenHeight = 780.0;
 
   /// 对外只读 getter：状态栏配置、桌面配置、桌面控制台是否展开。
   StatusBarLyricConfig get statusConfig => _statusConfig;
@@ -274,8 +274,8 @@ class MusicOverlayController extends ChangeNotifier {
     final Map<String, Object?>? metrics = _asMap(ready?['metrics']);
     _screenWidth =
         (metrics?['screenWidth'] as num?)?.toDouble() ?? _screenWidth;
-    _statusBarBottom =
-        (metrics?['statusBarBottom'] as num?)?.toDouble() ?? _statusBarBottom;
+    _screenHeight =
+        (metrics?['screenHeight'] as num?)?.toDouble() ?? _screenHeight;
     _desktopExpanded = false;
     unawaited(_resizeForStyle());
     notifyListeners();
@@ -369,10 +369,30 @@ class MusicOverlayController extends ChangeNotifier {
 
   /// 点击桌面歌词文字：展开或收起下方的控制面板（窗口高度随之增减）。
   void toggleDesktopExpanded() {
-    if (_style != MusicOverlayStyle.lyrics) return;
-    _desktopExpanded = !_desktopExpanded;
-    unawaited(_resizeForStyle());
-    notifyListeners();
+    if (_style != MusicOverlayStyle.lyrics || _desktopTransitionBusy) return;
+    unawaited(_toggleDesktopExpandedAsync());
+  }
+
+  bool _desktopTransitionBusy = false;
+
+  /// 展开/收起严格按「先让原生窗口改好高度，再切面板挂载状态」的顺序执行，
+  /// 避免窗口还是矮的时先塞进 182 高面板把歌词挤压变形（或收起后先留白再跳变）。
+  Future<void> _toggleDesktopExpandedAsync() async {
+    _desktopTransitionBusy = true;
+    try {
+      final bool targetExpand = !_desktopExpanded;
+      await _resizeForStyle(expandedOverride: targetExpand);
+      _desktopExpanded = targetExpand;
+      notifyListeners();
+      unawaited(
+        MusicOverlayPlatform.setOverlayInteraction(
+          locked: _desktopConfig.locked,
+          dragBottom: _desktopExpanded ? desktopLyricHeight : null,
+        ).catchError((Object _) {}),
+      );
+    } finally {
+      _desktopTransitionBusy = false;
+    }
   }
 
   /// 悬浮控制台里修改桌面歌词参数：本地即时生效，同时回传宿主同步主界面并落库。
@@ -389,7 +409,7 @@ class MusicOverlayController extends ChangeNotifier {
   }
 
   /// 按当前样式、行数与参数计算窗口尺寸并同步原生拖动锁定配置。
-  Future<void> _resizeForStyle() async {
+  Future<void> _resizeForStyle({bool? expandedOverride}) async {
     final bool twoLines = _lyricsLines == 2;
     // 交互参数：状态栏固定锁定不可拖；桌面歌词受 locked 控制且展开控制台时只让顶部歌词区起拖。
     bool locked = false;
@@ -402,8 +422,9 @@ class MusicOverlayController extends ChangeNotifier {
         final double w = ((screenW - 16) * _statusConfig.widthRatio)
             .clamp(90.0, screenW - 16)
             .toDouble();
-        final double h = (_statusConfig.fontSize * 1.5 + 8)
-            .clamp(24.0, 56.0)
+        // 小字号用紧凑高度公式，最低 20dp 起且 >8 渲染阈值，11–14 号字都能完整显示。
+        final double h = (_statusConfig.fontSize * 1.35 + 10)
+            .clamp(20.0, 56.0)
             .toDouble();
         final double travel = ((screenW - w - 16) / 2).clamp(0.0, 500.0);
         final double baseX = switch (_statusConfig.align) {
@@ -412,19 +433,21 @@ class MusicOverlayController extends ChangeNotifier {
           _ => (screenW - w) / 2,
         };
         final double x = baseX + (_statusConfig.hOffset - 0.5) * 2 * travel;
-        final double y = _statusBarBottom + _statusConfig.vOffset * 150.0;
+        // 上下覆盖全屏：0 为屏幕最顶端（可放进状态栏位置），1 为屏幕最底部。
+        final double y = (_statusConfig.vOffset.clamp(0.0, 1.0)) *
+            (_screenHeight - h).clamp(1.0, 5000.0);
         locked = true;
         await MusicOverlayPlatform.resizeAt(w, h, x: x, y: y);
       } else if (_style == MusicOverlayStyle.lyrics) {
         // 桌面歌词：透明文字区高度随字号与行数自适应；展开控制台时在下方额外增加 182 高度。
         final double lyricH = desktopLyricHeight;
-        final double h = _desktopExpanded ? lyricH + 182.0 : lyricH;
+        final bool targetExpanded = expandedOverride ?? _desktopExpanded;
+        final double h = targetExpanded ? lyricH + 182.0 : lyricH;
         locked = _desktopConfig.locked;
-        dragBottom = _desktopExpanded ? lyricH : null;
+        dragBottom = targetExpanded ? lyricH : null;
         await MusicOverlayPlatform.resize(340, h);
       } else {
         final double width = switch (_style) {
-          MusicOverlayStyle.transparent => 350,
           MusicOverlayStyle.mini => 280,
           MusicOverlayStyle.pill => 340,
           MusicOverlayStyle.glass => 340,
@@ -434,7 +457,6 @@ class MusicOverlayController extends ChangeNotifier {
           _ => 330,
         };
         final double height = switch (_style) {
-          MusicOverlayStyle.transparent => twoLines ? 80 : 52,
           MusicOverlayStyle.mini => 172,
           MusicOverlayStyle.pill => 72,
           MusicOverlayStyle.glass => twoLines ? 194 : 176,
@@ -589,8 +611,8 @@ class _OverlayBody extends StatelessWidget {
   /// 根据当前样式构建对应布局；引擎尚无 FlutterView 时不渲染固定高度控件。
   @override
   Widget build(BuildContext context) {
-    // 原生可以先启动引擎再挂载窗口；低于最小高度 30 时首帧留空避免越界。
-    if (MediaQuery.sizeOf(context).height < 30) {
+    // 仅在原生尚未挂载好窗口（高度近 0）的首帧短暂留空；字号 11–14 的状态栏窗口高约 25dp，必须正常渲染。
+    if (MediaQuery.sizeOf(context).height < 8) {
       return const SizedBox.shrink();
     }
     // 监听控制器重建；当前样式决定渲染哪种悬浮界面。
@@ -600,10 +622,6 @@ class _OverlayBody extends StatelessWidget {
         final Widget content = switch (controller.style) {
           // 桌面歌词：透明背景歌词文字，点击展开/收起控制台。
           MusicOverlayStyle.lyrics => _LyricsOverlay(controller: controller),
-          // 透明歌词：无背景纯描边文字，按住文字直接滑动拖动。
-          MusicOverlayStyle.transparent => _TransparentLyricsOverlay(
-            controller: controller,
-          ),
           // 状态栏歌词：固定位置不可手拖的小字纯字，由参数面板滑块控制位置与外观。
           MusicOverlayStyle.statusBar => _StatusBarTextOverlay(
             controller: controller,
@@ -914,12 +932,18 @@ class _LyricsOverlay extends StatelessWidget {
       if (rows.isNotEmpty) firstLine = rows.first;
       secondLine = rows.length > 1 ? rows[1] : null;
     }
+    // 使用 Stack + Positioned 固定高度钉死上半部歌词区：即使原生窗口尺寸在异步更新途中，
+    // 歌词组件拿到的约束永远是精确的 lyricH，绝不被挤压或上下跳动（消除「点击变扁闪一下」）。
     return Material(
       color: Colors.transparent,
-      child: Column(
+      child: Stack(
+        clipBehavior: Clip.hardEdge,
         children: <Widget>[
-          // 上半部：纯透明背景歌词文字；点击切换控制台展开/收起（原生超过滑动阈值后才视为拖动）。
-          SizedBox(
+          // 上半部：固定在 top=0、高度恒为 desktopLyricHeight 的透明歌词文字区。
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
             height: controller.desktopLyricHeight,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -967,9 +991,12 @@ class _LyricsOverlay extends StatelessWidget {
               ),
             ),
           ),
-          // 下半部：仅在展开时挂载控制台面板（窗口高度同步多出 182dp）。
+          // 下半部：固定在歌词下方偏移 lyricH 处；展开时挂载控制台面板。
           if (controller.desktopExpanded)
-            SizedBox(
+            Positioned(
+              left: 0,
+              right: 0,
+              top: controller.desktopLyricHeight,
               height: 182,
               child: _DesktopControlPanel(controller: controller),
             ),
@@ -1180,98 +1207,6 @@ String _mainLyricText(MusicOverlayController controller) {
   }
   if (controller.lyrics != null) return '…';
   return controller.title == '未在播放' ? '暂无歌词 · 点歌播放后跟随' : controller.title;
-}
-
-/// 透明歌词：无背景卡片、文字垂直居中；整块区域（包括歌词文字本身）按住即可自由拖动。
-class _TransparentLyricsOverlay extends StatelessWidget {
-  /// 构造透明歌词；[controller] 提供当前歌词、歌词行数与纯文本全文。
-  const _TransparentLyricsOverlay({required this.controller});
-
-  /// 悬浮窗状态控制器。
-  final MusicOverlayController controller;
-
-  /// 透明歌词布局：去掉原先上方 26px 空白把手区，纯文本歌词按行数截取前几行避免溢出。
-  @override
-  Widget build(BuildContext context) {
-    final int lines = controller.lyricsLines;
-    final String? current = controller.currentLyric;
-    final String? next = controller.nextLyric;
-    final String? plainLyrics = controller.plainLyricsText;
-    final bool hasTimed = controller.lyrics != null;
-    final Widget body;
-    if (plainLyrics != null) {
-      // 纯文本没有时间轴：取前 1 或 2 行直接展示，保持小窗口干净可拖。
-      final List<String> plainLines = plainLyrics
-          .split('\n')
-          .map((String s) => s.trim())
-          .where((String s) => s.isNotEmpty)
-          .take(lines)
-          .toList();
-      body = Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          for (int i = 0; i < plainLines.length; i++)
-            Padding(
-              padding: EdgeInsets.only(top: i == 0 ? 0 : 3),
-              child: Text(
-                plainLines[i],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: _outlineLyricStyle(
-                  i == 0 ? (lines == 1 ? 20 : 18) : 14,
-                  dimmed: i > 0,
-                ),
-              ),
-            ),
-        ],
-      );
-    } else if (lines == 1) {
-      final String oneLine = current ?? next ?? (hasTimed ? '…' : '暂无歌词 · 点播放试试');
-      body = Text(
-        oneLine,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.center,
-        style: _outlineLyricStyle(20, dimmed: !hasTimed && current == null),
-      );
-    } else {
-      body = Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Text(
-            current ?? (hasTimed ? '…' : '暂无歌词 · 点播放试试'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: _outlineLyricStyle(19, dimmed: !hasTimed && current == null),
-          ),
-          if (next != null) ...<Widget>[
-            const SizedBox(height: 3),
-            Text(
-              next,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: _outlineLyricStyle(14, dimmed: true),
-            ),
-          ],
-        ],
-      );
-    }
-    // 纯展示透明区域：原生容器负责在按住滑动超过阈值后拖动窗口，无需 Dart 手势转发。
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        color: Colors.transparent,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        child: body,
-      ),
-    );
-  }
 }
 
 /// QQ 状态栏歌词：固定在状态栏附近的小字纯字（原生不拦截/不拖动），外观由 StatusBarLyricConfig 全量控制。
@@ -2027,23 +1962,6 @@ List<Shadow> _lyricReadableShadows(Color color) {
           Shadow(color: Colors.white70, blurRadius: 4, offset: Offset(-1, -1)),
           Shadow(color: Colors.white70, blurRadius: 4, offset: Offset(1, 1)),
         ];
-}
-
-/// 透明歌词文字样式：白字加多方向黑色阴影，保证在亮色或暗色壁纸上都能尽量看清。
-TextStyle _outlineLyricStyle(double fontSize, {bool dimmed = false}) {
-  return TextStyle(
-    color: dimmed ? Colors.white70 : Colors.white,
-    fontSize: fontSize,
-    fontWeight: dimmed ? FontWeight.w500 : FontWeight.w700,
-    height: 1.25,
-    shadows: const <Shadow>[
-      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(-1, -1)),
-      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(1, -1)),
-      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(-1, 1)),
-      Shadow(color: Colors.black87, blurRadius: 3, offset: Offset(1, 1)),
-      Shadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2)),
-    ],
-  );
 }
 
 /// 计算进度条 0 到 1 的比例；未知时长时返回 0。

@@ -54,9 +54,6 @@ class MusicOverlayService : Service() {
         private const val LYRICS_WIDTH_DP = 330
         private const val LYRICS_HEIGHT_DP = 216
         private const val LYRICS_HEIGHT_ONE_LINE_DP = 196
-        private const val TRANSPARENT_WIDTH_DP = 350
-        private const val TRANSPARENT_HEIGHT_DP = 80
-        private const val TRANSPARENT_HEIGHT_ONE_LINE_DP = 52
         private const val STATUS_BAR_WIDTH_DP = 240
         private const val STATUS_BAR_HEIGHT_DP = 32
         private const val PILL_WIDTH_DP = 340
@@ -70,9 +67,9 @@ class MusicOverlayService : Service() {
         private const val VINYL_WIDTH_DP = 336
         private const val VINYL_HEIGHT_DP = 176
 
-        // 原生认可的全部八种样式标识；集中维护供切换与挂载共用。
+        // 原生认可的全部七种样式标识；集中维护供切换与挂载共用。
         private val KNOWN_STYLES = setOf(
-            "mini", "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
+            "mini", "lyrics", "statusBar", "pill", "glass", "minimal", "vinyl",
         )
     }
 
@@ -268,13 +265,13 @@ class MusicOverlayService : Service() {
         // 服务已销毁时迟到的样式更新不处理。
         if (destroyed) return
         val previousStyle = currentStyle
-        // 只接受八种已知样式值，其它值回落迷你播放器，避免窗口按异常布局渲染。
+        // 只接受七种已知样式值，其它值回落迷你播放器，避免窗口按异常布局渲染。
         currentStyle = if (style in KNOWN_STYLES) style else "mini"
         // 行数只接受 1 或 2；其它输入统一按双行处理。
         currentLines = if (lines == 1) 1 else 2
-        // 仅在真正从别的样式切入状态栏/透明歌词时给一个合适的默认落点；
-        // 之后切行数、重排或重新显示都保留用户亲手拖到的位置，不再强制拉回顶部。
-        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent")) {
+        // 仅在真正从别的样式切入状态栏歌词时给一个合适的默认落点；
+        // 之后切行数、重排或重新显示都保留参数/拖动位置，不再强制拉回顶部。
+        if (previousStyle != currentStyle && currentStyle == "statusBar") {
             parameters?.let { layout ->
                 applyInitialPosition(layout, currentStyle)
             }
@@ -285,7 +282,6 @@ class MusicOverlayService : Service() {
     /** 按当前样式计算窗口逻辑像素宽，与 Dart _resizeForStyle 保持一致。 */
     private fun styleWidthDp(): Int = when (currentStyle) {
         "lyrics" -> LYRICS_WIDTH_DP
-        "transparent" -> TRANSPARENT_WIDTH_DP
         "statusBar" -> STATUS_BAR_WIDTH_DP
         "pill" -> PILL_WIDTH_DP
         "glass" -> GLASS_WIDTH_DP
@@ -298,7 +294,7 @@ class MusicOverlayService : Service() {
     /** 按当前样式与歌词行数计算窗口逻辑像素高，与 Dart _resizeForStyle 保持一致。 */
     private fun styleHeightDp(): Int = when (currentStyle) {
         "lyrics" -> if (currentLines == 1) LYRICS_HEIGHT_ONE_LINE_DP else LYRICS_HEIGHT_DP
-        "transparent" -> if (currentLines == 1) TRANSPARENT_HEIGHT_ONE_LINE_DP else TRANSPARENT_HEIGHT_DP
+
         "statusBar" -> STATUS_BAR_HEIGHT_DP
         "pill" -> PILL_HEIGHT_DP
         "glass" -> if (currentLines == 1) GLASS_HEIGHT_ONE_LINE_DP else GLASS_HEIGHT_DP
@@ -329,10 +325,7 @@ class MusicOverlayService : Service() {
                 layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
                 layout.y = statusBarBottomPx() + dp(4)
             }
-            "transparent" -> {
-                layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
-                layout.y = statusBarBottomPx() + dp(36)
-            }
+
             else -> {
                 layout.x = (screenW - targetW - dp(12)).coerceAtLeast(0)
                 layout.y = dp(84)
@@ -609,13 +602,20 @@ class MusicOverlayService : Service() {
             // Android 10 及以下用资源状态栏高度兜底 top 边界，防止状态栏歌词被压进状态栏。
             top = statusBarBottomPx()
         }
+        // 状态栏歌词放开全屏纵向定位：允许放到状态栏所在的顶部区域（y=0）或屏幕最底部，只钳制在屏幕边界内。
+        val fullVertical = currentStyle == "statusBar"
+        val topBound = if (fullVertical) 0 else top
+        val bottomInset = if (fullVertical) 0 else bottom
         val availableWidth = (width - left - right).coerceAtLeast(1)
-        val availableHeight = (height - top - bottom).coerceAtLeast(1)
+        val availableHeight = (height - topBound - bottomInset).coerceAtLeast(1)
         // 小屏幕放不下完整宽度时缩小到可用区域，保证窗口始终可见。
         layout.width = layout.width.coerceIn(1, availableWidth)
         layout.height = layout.height.coerceIn(1, availableHeight)
         layout.x = layout.x.coerceIn(left, (width - right - layout.width).coerceAtLeast(left))
-        layout.y = layout.y.coerceIn(top, (height - bottom - layout.height).coerceAtLeast(top))
+        layout.y = layout.y.coerceIn(
+            topBound,
+            (height - bottomInset - layout.height).coerceAtLeast(topBound),
+        )
     }
 
     /** dp 转物理像素；使用四舍五入避免小尺寸被截断。 */

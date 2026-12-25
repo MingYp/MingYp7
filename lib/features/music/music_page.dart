@@ -46,8 +46,6 @@ IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
   MusicOverlayStyle.mini => Icons.picture_in_picture_alt_outlined,
   // 桌面歌词用歌词图标，强调以歌词为主。
   MusicOverlayStyle.lyrics => Icons.lyrics_outlined,
-  // 透明歌词只显示文字，用标题图标强调纯文字形态。
-  MusicOverlayStyle.transparent => Icons.text_fields,
   // 状态栏歌词位于状态栏下方，用置顶图标表达位置。
   MusicOverlayStyle.statusBar => Icons.vertical_align_top,
   // 极光胶囊用闪电图标突出鲜明活力。
@@ -1422,7 +1420,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '共 8 种样式，显示后可随时切换。桌面歌词为透明底文字、点击文字展开控制台；状态栏歌词固定位置不可手拖，由下方滑块调位置。其余样式按住把手或卡片空白处拖动。',
+              '共 7 种样式，显示后可随时切换。桌面歌词为透明底文字、点击文字展开控制台；状态栏歌词固定位置不可手拖，由下方滑块全屏调位置。其余样式按住把手或卡片空白处拖动。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -1457,7 +1455,7 @@ class _OverlayPanel extends StatelessWidget {
                 color: colors.onSurfaceVariant,
               ),
             ),
-            // 桌面歌词与透明歌词共用行数设置；其它样式不显示这个开关。
+            // 支持单/双行切换的样式显示行数设置；其它样式不显示这个开关。
             if (selected.supportsLineToggle) ...<Widget>[
               const SizedBox(height: 10),
               Row(
@@ -1512,7 +1510,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取。单行/双行作用于桌面歌词、透明歌词、流光玻璃和杂志大字。状态栏歌词固定位置、手指拖不动，用「左右/上下/宽度」滑块调位置；桌面歌词点一下歌词文字即可展开控制台。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取。单行/双行作用于桌面歌词、流光玻璃和杂志大字。状态栏歌词固定位置、手指拖不动，「上下」滑块可在整个屏幕（含状态栏处到屏幕底部）自由调位置；桌面歌词点一下歌词文字即可展开控制台。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -1797,7 +1795,7 @@ class _StatusBarConfigEditor extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(left: 40, bottom: 2),
             child: Text(
-              '透明度为 0 时无底色纯文字，调大会加深色底衬；上下为 0 时紧贴状态栏下沿',
+              '透明度为 0 时无底色纯文字；上下为 0 在屏幕最顶端（状态栏处），100% 在屏幕最底部',
               style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
             ),
           ),

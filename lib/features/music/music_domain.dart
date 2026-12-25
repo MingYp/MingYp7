@@ -220,7 +220,7 @@ class StatusBarLyricConfig {
     this.contentMode = 'lyric',
     this.align = 'center',
     this.hOffset = 0.5,
-    this.vOffset = 0.03,
+    this.vOffset = 0.05,
     this.widthRatio = 0.55,
     this.opacity = 0.0,
     this.fontSize = 12.0,
@@ -242,7 +242,7 @@ class StatusBarLyricConfig {
   /// 左右位置因子 0..1（0.5 表示按对齐基准居中，左右两端偏移到底）。
   final double hOffset;
 
-  /// 上下位置因子 0..1（0 紧贴状态栏下沿，1 下移约 150dp）。
+  /// 上下位置因子 0..1（覆盖全屏：0 屏幕最顶端含状态栏处，1 屏幕最底部）。
   final double vOffset;
 
   /// 窗口宽度占可用屏宽比例 0.25..1.0。
@@ -314,7 +314,7 @@ class StatusBarLyricConfig {
       contentMode: mode == 'title' ? 'title' : 'lyric',
       align: (al == 'left' || al == 'center' || al == 'right') ? al : 'center',
       hOffset: _clampNum(map['hOffset'], 0.5, 0.0, 1.0),
-      vOffset: _clampNum(map['vOffset'], 0.03, 0.0, 1.0),
+      vOffset: _clampNum(map['vOffset'], 0.05, 0.0, 1.0),
       widthRatio: _clampNum(map['widthRatio'], 0.55, 0.25, 1.0),
       opacity: _clampNum(map['opacity'], 0.0, 0.0, 1.0),
       fontSize: _clampNum(map['fontSize'], 12.0, 11.0, 26.0),
@@ -440,9 +440,6 @@ enum MusicOverlayStyle {
   /// 桌面歌词：以当前歌词行为主，附上一行下一句，适合跟唱或看词。
   lyrics,
 
-  /// 透明歌词：无背景卡片，只显示带描边阴影的歌词文字，按住文字即可自由拖动。
-  transparent,
-
   /// 状态栏歌词：位于系统状态栏正下方居中的单行半透明胶囊，可拖动到任意位置。
   statusBar,
 
@@ -467,8 +464,6 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.mini => '迷你播放器',
     // 桌面歌词以歌词上下文为主。
     MusicOverlayStyle.lyrics => '桌面歌词',
-    // 透明歌词无背景，并可在单行与双行之间切换。
-    MusicOverlayStyle.transparent => '透明歌词',
     // 状态栏歌词位于状态栏正下方，单行胶囊形态。
     MusicOverlayStyle.statusBar => '状态栏歌词',
     // 极光紫蓝渐变胶囊样式。
@@ -487,8 +482,6 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.mini => '封面、歌名与播放控制卡片，按住顶部把手或卡片空白处拖动',
     // 提醒桌面歌词需要在歌曲菜单里手动导入歌词文件（普通文本或加密 QRC）。
     MusicOverlayStyle.lyrics => '透明背景歌词，点击文字展开控制台（切歌/固定/字号/颜色），解锁可拖',
-    // 说明透明歌词无背景、按住文字直接移动。
-    MusicOverlayStyle.transparent => '纯白描边文字无卡片，按住歌词文字滑动即可拖动，支持单行/双行',
     // 说明状态栏歌词固定位置与专属参数面板。
     MusicOverlayStyle.statusBar => '参考 QQ 状态栏歌词：固定位置（滑块调位置不可手拖），小字纯字，带专属参数设置',
     // 极光胶囊固定单行外观与可拖区域。
@@ -503,10 +496,9 @@ enum MusicOverlayStyle {
 
   };
 
-  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃与杂志大字支持。
+  /// 是否可切换歌词显示行数；桌面歌词、流光玻璃与杂志大字支持。
   bool get supportsLineToggle =>
       this == MusicOverlayStyle.lyrics ||
-      this == MusicOverlayStyle.transparent ||
       this == MusicOverlayStyle.glass ||
       this == MusicOverlayStyle.minimal;
 
@@ -514,8 +506,8 @@ enum MusicOverlayStyle {
   static MusicOverlayStyle fromId(String? id) => switch (id) {
     // 明确传入 lyrics 时启用桌面歌词。
     'lyrics' => MusicOverlayStyle.lyrics,
-    // 明确传入 transparent 时启用无背景的透明歌词。
-    'transparent' => MusicOverlayStyle.transparent,
+    // 旧版本存过 transparent 样式：迁移到同为透明底的新桌面歌词，避免升级后悬浮窗样式回落异常。
+    'transparent' => MusicOverlayStyle.lyrics,
     // 明确传入 statusBar 时启用状态栏下方单行胶囊歌词。
     'statusBar' => MusicOverlayStyle.statusBar,
     // 明确传入 pill 时启用极光胶囊。
