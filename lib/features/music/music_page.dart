@@ -14,11 +14,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_widgets.dart';
+import '../browser/browser_page.dart';
 import 'lrc_domain.dart';
 import 'lyrics_timing_page.dart';
 import 'music_controller.dart';
 import 'music_domain.dart';
-import 'qq_login_page.dart';
 import 'qq_music_domain.dart';
 
 // #region 菜单动作与模式图标
@@ -214,22 +214,116 @@ class _MusicPageState extends State<MusicPage> {
     unawaited(_controller.searchOnline(value));
   }
 
-  /// 打开 QQ 登录页；拿到登录态后保存到 music_prefs 并给出 SnackBar 反馈。
-  Future<void> _openQqLogin() async {
-    final String? cookie = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        settings: const RouteSettings(name: '/tool/music/qq-login'),
-        builder: (_) => const QqLoginPage(),
+  /// 跳内置「上网」工具登录 QQ 音乐：先弹简短说明，确认后压栈打开上网页；
+  /// 用户按返回键回到本页时自动从共享 WebView Cookie 池同步登录态。
+  Future<void> _openBrowserForQqLogin() async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('去「上网」页登录 QQ 音乐'),
+        content: const Text(
+          '1. 跳转后会在内置浏览器里打开 QQ 音乐网页。\n'
+          '2. 若页面只显示「下载 APP」找不到登录：点右上角菜单 → 网页工具 → 开启「桌面版网站」，刷新后点页面顶部「登录」完成登录。\n'
+          '3. 登录成功后按系统返回键回到音乐页，会自动同步登录态；也可以随时回来点「同步 Cookie」。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('打开上网页'),
+          ),
+        ],
       ),
     );
-    // 用户取消返回或未取到 Cookie 时保持原登录状态。
-    if (!mounted || cookie == null) return;
-    final bool saved = await _controller.applyQqCookie(cookie);
-    // 页面已销毁时不弹提示。
-    if (!mounted || !saved) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('QQ 音乐登录态已保存')));
+    // 取消或页面已关闭时不跳转。
+    if (!mounted || confirmed != true) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(name: '/tool/browser'),
+        builder: (_) =>
+            const BrowserPage(initialUrl: 'https://y.qq.com/'),
+      ),
+    );
+    // 从压栈页面正常返回时自动尝试同步一次；同步不上也不报错条，只给可继续操作的轻提示。
+    if (!mounted) return;
+    await _syncCookieFromBrowser(showHintOnMiss: false);
+  }
+
+  /// 从共享的上网页 Cookie 池同步 QQ 登录态并弹 SnackBar 告知结果。
+  Future<void> _syncCookieFromBrowser({bool showHintOnMiss = true}) async {
+    final bool ok = await _controller.syncQqCookieFromBrowser();
+    // 等待期间页面已销毁时不弹 SnackBar。
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? '已同步 QQ 登录态（${_controller.qqAccountLabel}）'
+              : (showHintOnMiss
+                    ? '暂未读到 QQ 登录 Cookie：请先在上网页登录 QQ 音乐后再点「同步 Cookie」。'
+                    : '暂未自动读到 QQ 登录 Cookie；若刚在上网页登录过，可点账号卡上的「同步 Cookie」重试，或用「粘贴 Cookie」。'),
+        ),
+      ),
+    );
+  }
+
+  /// 打开手动粘贴 Cookie 对话框作为登录兜底；保存成功或失败都给出明确反馈。
+  Future<void> _openPasteCookieDialog() async {
+    final TextEditingController textController = TextEditingController();
+    // 弹窗关闭后再释放临时输入控制器，避免输入过程中被回收。
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('手动粘贴 QQ Cookie'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(
+              '在电脑浏览器登录 y.qq.com 后，从开发者工具 Network 请求头里复制整行 Cookie 粘贴到下方（需含 qqmusic_key）：',
+              style: TextStyle(fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: textController,
+              maxLines: 5,
+              minLines: 3,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: 'Cookie: qqmusic_key=...; uin=...',
+              ),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final String rawCookie = textController.text;
+    textController.dispose();
+    if (!mounted || confirmed != true) return;
+    final bool ok = await _controller.applyQqCookie(rawCookie);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'QQ 音乐登录态已保存（${_controller.qqAccountLabel}）'
+              : (_controller.error ?? 'Cookie 格式无效'),
+        ),
+      ),
+    );
   }
 
   /// 退出 QQ 登录：只清音乐工具保存的快照，不清 WebView 网页会话。
@@ -541,52 +635,74 @@ class _MusicPageState extends State<MusicPage> {
     );
   }
 
-  /// 在线页顶部的 QQ 登录状态卡片：展示登录态与权限说明，提供登录/换号和退出按钮。
+  /// 在线页顶部的 QQ 登录状态卡片：主按钮跳上网工具登录，并常驻同步 Cookie、粘贴 Cookie 与退出入口。
   Widget _buildOnlineAccountCard(MusicController controller) {
     final bool loggedIn = controller.qqLoggedIn;
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
+        child: Column(
           children: <Widget>[
-            Icon(
-              loggedIn ? Icons.account_circle : Icons.account_circle_outlined,
-              size: 32,
-              color: loggedIn
-                  ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).colorScheme.outline,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    loggedIn ? 'QQ 音乐已登录' : 'QQ 音乐未登录',
-                    style: Theme.of(context).textTheme.titleSmall,
+            Row(
+              children: <Widget>[
+                Icon(
+                  loggedIn ? Icons.account_circle : Icons.account_circle_outlined,
+                  size: 32,
+                  color: loggedIn
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outline,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        loggedIn ? 'QQ 音乐已登录' : 'QQ 音乐未登录',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        loggedIn
+                            ? '${controller.qqAccountLabel} · 按该账号权限自动降级音质'
+                            : '在内置上网页登录后自动同步 Cookie，找不到入口就开「桌面版网站」',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    loggedIn
-                        ? '${controller.qqAccountLabel} · 按该账号权限自动降级音质'
-                        : '登录后可按账号权限获取播放地址与歌词',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  onPressed: () => unawaited(_openBrowserForQqLogin()),
+                  child: Text(loggedIn ? '换号' : '登录 QQ'),
+                ),
+              ],
             ),
-            // 已登录时提供退出快照按钮；换号统一进登录页操作。
-            if (loggedIn)
-              TextButton(
-                onPressed: () => unawaited(_logoutQq()),
-                child: const Text('退出'),
-              ),
-            FilledButton.tonal(
-              onPressed: () => unawaited(_openQqLogin()),
-              child: Text(loggedIn ? '换号' : '登录 QQ'),
+            const SizedBox(height: 4),
+            // 辅助操作放 Wrap 避免窄屏按钮横向溢出；退出只删音乐工具快照。
+            Wrap(
+              spacing: 2,
+              runSpacing: 0,
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: () => unawaited(_syncCookieFromBrowser()),
+                  icon: const Icon(Icons.sync, size: 18),
+                  label: const Text('同步 Cookie'),
+                ),
+                TextButton.icon(
+                  onPressed: () => unawaited(_openPasteCookieDialog()),
+                  icon: const Icon(Icons.content_paste, size: 18),
+                  label: const Text('粘贴 Cookie'),
+                ),
+                if (loggedIn)
+                  TextButton(
+                    onPressed: () => unawaited(_logoutQq()),
+                    child: const Text('退出登录'),
+                  ),
+              ],
             ),
           ],
         ),

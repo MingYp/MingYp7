@@ -3,7 +3,7 @@
 // 职责：音乐主界面的唯一状态控制器：加载本地媒体库/QQ Cookie 与偏好、连接原生播放宿主、
 //       转发播放/歌词导入/删除/悬浮窗命令，并处理 QQ 在线搜索、取链降级、链接过期重取与歌词封面补齐。
 // 对外入口：MusicController.instance、initialize、importFiles、importLyrics、deleteTrack、
-//           playIndex、playOnlineIndex、searchOnline、loadMoreOnline、applyQqCookie、logoutQq、
+//           playIndex、playOnlineIndex、searchOnline、loadMoreOnline、applyQqCookie、syncQqCookieFromBrowser、logoutQq、
 //           onlineDisplayTrack、onlineCoverPath、isOnlineResolving、toggle、next、previous、seek、stop、
 //           setPlayMode、setOverlayStyle、showOverlay、hideOverlay。
 // 取舍：控制器是应用级单例，页面销毁后仍保留状态；真正的播放与通知由原生
@@ -17,6 +17,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import 'lrc_domain.dart';
 import 'music_domain.dart';
@@ -984,6 +985,40 @@ class MusicController extends ChangeNotifier {
     _error = null;
     notifyListeners();
     return true;
+  }
+
+  /// 从上网工具共享的系统 WebView Cookie 池读取 QQ 音乐登录态并写入 music_prefs；成功返回 true。
+  ///
+  /// 不自己开内嵌 WebView 页，避免手机 H5 页只显示「下载 APP」找不到登录入口。
+  Future<bool> syncQqCookieFromBrowser() async {
+    final WebViewCookieManager cookieManager = WebViewCookieManager();
+    final Map<String, String> merged = <String, String>{};
+    // Android 系统 CookieManager 在同一 App 内全局共享，按 QQ 相关 URL 逐个读取合并即可拿到上网页登录态。
+    final List<Uri> domains = <Uri>[
+      Uri.parse('https://y.qq.com/'),
+      Uri.parse('https://u.y.qq.com/'),
+      Uri.parse('https://c.y.qq.com/'),
+      Uri.parse('https://www.qq.com/'),
+      Uri.parse('https://ptlogin2.qq.com/'),
+    ];
+    // 跨域读取若遇到平台异常按同步失败处理，由页面提示用户改用其它方式。
+    try {
+      for (final Uri domain in domains) {
+        final List<WebViewCookie> cookies = await cookieManager.getCookies(
+          domain: domain,
+        );
+        // 合并键值；空键名忽略，避免污染 Cookie 请求头。
+        for (final WebViewCookie cookie in cookies) {
+          final String name = cookie.name.trim();
+          if (name.isEmpty) continue;
+          merged[name] = cookie.value.trim();
+        }
+      }
+    } catch (_) {
+      return false;
+    }
+    if (!isQqLoginCookie(merged)) return false;
+    return applyQqCookie(serializeCookieMap(merged));
   }
 
   /// 退出 QQ 登录：只删 music_prefs 中的快照，不清 WebView 全局 Cookie，不打断当前已加载音频。

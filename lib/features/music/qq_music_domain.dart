@@ -126,7 +126,7 @@ class QqVkeyParseResult {
 // #endregion
 
 // #region 搜索与封面
-/// 去掉 QQ 搜索接口可能夹带的 HTML 高亮标签（例如 `<span>` 标签）。
+/// 去掉 QQ 搜索接口可能夹带的 HTML 高亮标签（例如 span 高亮标签）。
 String stripHtmlTags(String raw) {
   // 正则只处理标签本身，不改普通文字内容。
   return raw.replaceAll(RegExp(r'<[^>]*>'), '').trim();
