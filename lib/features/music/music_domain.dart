@@ -270,7 +270,13 @@ enum MusicOverlayStyle {
   minimal,
 
   /// 黑胶唱片：播放时左侧黑胶缓缓旋转（内嵌封面），右侧歌词与切歌控制。
-  vinyl;
+  vinyl,
+
+  /// QQ 状态栏纯字：无底色极简单行歌词，QQ 绿小圆点 + 白字描边，紧贴状态栏下沿。
+  qqStatus,
+
+  /// QQ 经典悬浮词：半透明墨黑圆角卡 + QQ 绿高亮当前句 + 下一句浅色，带绿色播放键。
+  qqFloat;
 
   /// 稳定标识，写入本地设置并传给原生悬浮服务。
   String get id => name;
@@ -293,6 +299,10 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.minimal => '杂志大字',
     // 旋转黑胶封面卡片样式。
     MusicOverlayStyle.vinyl => '黑胶唱片',
+    // 无底纯字状态栏样式。
+    MusicOverlayStyle.qqStatus => 'QQ 状态栏纯字',
+    // QQ 绿经典歌词卡片样式。
+    MusicOverlayStyle.qqFloat => 'QQ 经典悬浮词',
   };
 
   /// 一句话说明，帮助用户在切换前知道会看到什么。
@@ -313,14 +323,19 @@ enum MusicOverlayStyle {
     MusicOverlayStyle.minimal => '柔光底衬无硬边框的大号粗体歌词与歌名，按住歌词文字可拖，支持单行/双行',
     // 黑胶唱片风格特点。
     MusicOverlayStyle.vinyl => '左侧黑胶随播放旋转（内嵌封面），右侧歌词与切歌按钮，按住把手或卡片空白处拖动',
+    // QQ 状态栏纯字说明。
+    MusicOverlayStyle.qqStatus => '参考 QQ 状态栏歌词：无底纯字 + QQ 绿小圆点，紧贴状态栏下方，按住文字拖动',
+    // QQ 经典悬浮词说明。
+    MusicOverlayStyle.qqFloat => '参考 QQ 悬浮歌词：墨黑半透明卡 + QQ 绿当前句高亮，支持单行/双行，按住卡片任意处拖动',
   };
 
-  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃与杂志大字支持。
+  /// 是否可切换歌词显示行数；桌面歌词、透明歌词、流光玻璃、杂志大字与 QQ 经典悬浮词支持。
   bool get supportsLineToggle =>
       this == MusicOverlayStyle.lyrics ||
       this == MusicOverlayStyle.transparent ||
       this == MusicOverlayStyle.glass ||
-      this == MusicOverlayStyle.minimal;
+      this == MusicOverlayStyle.minimal ||
+      this == MusicOverlayStyle.qqFloat;
 
   /// 从存档或原生参数还原；未知值回落到迷你播放器，避免旧数据让悬浮窗打不开。
   static MusicOverlayStyle fromId(String? id) => switch (id) {
@@ -338,6 +353,10 @@ enum MusicOverlayStyle {
     'minimal' => MusicOverlayStyle.minimal,
     // 明确传入 vinyl 时启用黑胶唱片。
     'vinyl' => MusicOverlayStyle.vinyl,
+    // 明确传入 qqStatus 时启用 QQ 状态栏纯字。
+    'qqStatus' => MusicOverlayStyle.qqStatus,
+    // 明确传入 qqFloat 时启用 QQ 经典悬浮词。
+    'qqFloat' => MusicOverlayStyle.qqFloat,
     // 缺失或未知值统一回到迷你播放器。
     _ => MusicOverlayStyle.mini,
   };

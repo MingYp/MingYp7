@@ -504,9 +504,10 @@ internal object MusicHost {
             result.error("OVERLAY_PERMISSION_DENIED", "请先允许显示在其他应用上层。", null)
             return
         }
-        // 只接受八种已知悬浮样式标识，其它样式值统一按迷你播放器处理。
+        // 只接受十种已知悬浮样式标识，其它样式值统一按迷你播放器处理。
         val normalized = when (style) {
-            "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl" -> style
+            "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
+            "qqStatus", "qqFloat" -> style
             else -> "mini"
         }
         overlayStyle = normalized

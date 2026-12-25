@@ -58,6 +58,10 @@ IconData _overlayStyleIcon(MusicOverlayStyle style) => switch (style) {
   MusicOverlayStyle.minimal => Icons.format_size,
   // 黑胶唱片用唱片图标对应黑胶外观。
   MusicOverlayStyle.vinyl => Icons.album,
+  // QQ 状态栏纯字用纯文本图标表示无背景单行字。
+  MusicOverlayStyle.qqStatus => Icons.text_fields,
+  // QQ 经典悬浮词用字幕图标对应双行歌词卡。
+  MusicOverlayStyle.qqFloat => Icons.subtitles_outlined,
 };
 // #endregion
 
@@ -1422,7 +1426,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '共 8 种样式，显示后可随时切换；卡片类拖顶部把手，纯文字/胶囊类按住文字或胶囊直接拖动。',
+              '共 10 种样式，显示后可随时切换；除「桌面歌词」需拖顶部把手外，其余样式按住卡片空白处或歌词文字直接滑动都能拖动（单击按钮不受影响）。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -1502,7 +1506,7 @@ class _OverlayPanel extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取（本地导入的歌也可在菜单手动导入 .lrc/.txt/.qrc）。单行/双行作用于桌面歌词、透明歌词、流光玻璃和杂志大字；状态栏歌词固定单行、默认在状态栏正下方且可自由拖动，不会被重置位置。关闭悬浮窗不会停止音乐。',
+              '首次使用需要允许「显示在其他应用上层」；歌词随播放自动获取（本地导入的歌也可在菜单手动导入 .lrc/.txt/.qrc）。单行/双行作用于桌面歌词、透明歌词、流光玻璃、杂志大字和 QQ 经典悬浮词；状态栏歌词固定单行、默认在状态栏正下方且可自由拖动，不会被重置位置。关闭悬浮窗不会停止音乐。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
               ),

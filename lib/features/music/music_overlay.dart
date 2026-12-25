@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/music/music_overlay.dart
-// 职责：音乐桌面悬浮窗的独立 Flutter 引擎入口与界面：八种样式（迷你播放器、桌面歌词、
+// 职责：音乐桌面悬浮窗的独立 Flutter 引擎入口与界面：十种样式（迷你播放器、桌面歌词、
 //       透明歌词、状态栏胶囊、极光胶囊、流光玻璃、杂志大字、黑胶唱片）、播放控制与歌词跟随。
 // 对外入口：runMusicOverlay（由 main.dart 的 musicOverlayMain 转调）。
 // 取舍：悬浮引擎不读数据库、不加载工具箱；歌曲标题、歌词和播放位置都由原生
@@ -299,6 +299,8 @@ class MusicOverlayController extends ChangeNotifier {
       MusicOverlayStyle.glass => 340,
       MusicOverlayStyle.minimal => 340,
       MusicOverlayStyle.vinyl => 336,
+      MusicOverlayStyle.qqStatus => 300,
+      MusicOverlayStyle.qqFloat => 320,
     };
     final double height = switch (_style) {
       MusicOverlayStyle.lyrics => twoLines ? 216 : 196,
@@ -309,6 +311,8 @@ class MusicOverlayController extends ChangeNotifier {
       MusicOverlayStyle.glass => twoLines ? 194 : 176,
       MusicOverlayStyle.minimal => twoLines ? 130 : 96,
       MusicOverlayStyle.vinyl => 176,
+      MusicOverlayStyle.qqStatus => 30,
+      MusicOverlayStyle.qqFloat => twoLines ? 170 : 150,
     };
     // 把计算好的尺寸交给原生服务更新窗口；尺寸调整失败只显示提示，不改变当前布局。
     try {
@@ -519,6 +523,28 @@ class _OverlayBody extends StatelessWidget {
               ],
             ),
             child: _VinylOverlay(controller: controller),
+          ),
+          // QQ 状态栏纯字：无背景纯描边字 + QQ 绿小圆点，紧贴状态栏下沿、按住即可拖。
+          MusicOverlayStyle.qqStatus => _QqStatusTextOverlay(
+            controller: controller,
+          ),
+          // QQ 经典悬浮词：墨黑半透明卡 + QQ 绿高亮当前句，套 _OverlayFrame 顶部把手外框。
+          MusicOverlayStyle.qqFloat => _OverlayFrame(
+            controller: controller,
+            error: controller.error,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[Color(0xEC101215), Color(0xEC181C22)],
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0x4031C27C)),
+              boxShadow: const <BoxShadow>[
+                BoxShadow(color: Color(0x73000000), blurRadius: 18, offset: Offset(0, 8)),
+              ],
+            ),
+            child: _QqFloatLyricsOverlay(controller: controller),
           ),
           // 迷你播放器默认卡片。
           MusicOverlayStyle.mini => _OverlayFrame(
@@ -1741,6 +1767,238 @@ class _VinylDiscState extends State<_VinylDisc>
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// QQ 状态栏纯字：参考 QQ 音乐状态栏歌词的无底色细条外观——QQ 绿小圆点 + 纯白描边 14.5px 字，30px 薄窗口。
+class _QqStatusTextOverlay extends StatelessWidget {
+  /// 构造 QQ 状态栏纯字组件。
+  const _QqStatusTextOverlay({required this.controller});
+
+  /// 悬浮控制器。
+  final MusicOverlayController controller;
+
+  /// 构建极简单行纯文字；背景完全透明，拖动由原生容器拦截处理。
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        color: Colors.transparent,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        child: Row(
+          children: <Widget>[
+            // 6px QQ 绿圆点，代替厚重图标，呼应 QQ 音乐品牌色。
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: controller.playing
+                    ? const Color(0xFF31C27C)
+                    : Colors.white38,
+                boxShadow: const <BoxShadow>[
+                  BoxShadow(color: Colors.black54, blurRadius: 4),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                controller.error ?? _mainLyricText(controller),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _outlineLyricStyle(14.5).copyWith(
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
+                  color: controller.error == null
+                      ? Colors.white
+                      : const Color(0xFFFFB4AB),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// QQ 经典悬浮词内容：小封面与歌名行、QQ 绿高亮当前句（可配下一句）、QQ 绿播放圆钮与绿色进度线。
+class _QqFloatLyricsOverlay extends StatelessWidget {
+  /// 构造 QQ 经典悬浮词内容。
+  const _QqFloatLyricsOverlay({required this.controller});
+
+  /// QQ 音乐经典品牌绿。
+  static const Color qqGreen = Color(0xFF31C27C);
+
+  /// 悬浮控制器。
+  final MusicOverlayController controller;
+
+  /// 计算当前或纯文本首行歌词文本；无歌词时给占位提示。
+  String get _currentText {
+    final String? current = controller.currentLyric ?? controller.nextLyric;
+    if (current != null && current.isNotEmpty) return current;
+    final String? plain = controller.plainLyricsText;
+    if (plain != null && plain.isNotEmpty) return plain.split('\n').first;
+    return controller.title == '未在播放' ? '点播放跟随歌词' : controller.title;
+  }
+
+  /// 计算下一句歌词文本（纯文本时取第二行）；没有则返回 null 不占行。
+  String? get _nextText {
+    final String? next = controller.nextLyric;
+    if (next != null && next.isNotEmpty) return next;
+    final String? plain = controller.plainLyricsText;
+    if (plain != null) {
+      final List<String> rows = plain.split('\n').where((String s) => s.trim().isNotEmpty).toList();
+      if (rows.length > 1) return rows[1];
+    }
+    return null;
+  }
+
+  /// 构建卡片内容区布局；歌词居中弹性区，行数切换高度不溢出。
+  @override
+  Widget build(BuildContext context) {
+    final bool twoLines = controller.lyricsLines == 2;
+    final String? nextLine = _nextText;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 6, 10),
+      child: Column(
+        children: <Widget>[
+          // 顶部小封面与歌名歌手行。
+          Row(
+            children: <Widget>[
+              _OverlayCover(
+                path: controller.coverPath,
+                size: 32,
+                onTap: controller.openApp,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: InkWell(
+                  onTap: () => unawaited(controller.openApp()),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        controller.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        controller.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              _OverlayIconButton(
+                tooltip: '关闭悬浮窗',
+                icon: Icons.close,
+                onPressed: controller.hideOverlay,
+              ),
+            ],
+          ),
+          // 中部歌词：当前句 QQ 绿高亮加粗，下一句白色半透明。
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    controller.error ?? _currentText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: controller.error == null
+                          ? qqGreen
+                          : const Color(0xFFFFB4AB),
+                      fontSize: twoLines ? 17 : 18,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                    ),
+                  ),
+                  if (twoLines && nextLine != null && controller.error == null) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      nextLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xB3FFFFFF),
+                        fontSize: 12.5,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          // 底部切歌按钮与 QQ 绿进度线；主播放键用 QQ 绿实心圆。
+          Row(
+            children: <Widget>[
+              _OverlayIconButton(
+                tooltip: '上一首',
+                icon: Icons.skip_previous,
+                onPressed: controller.previous,
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: controller.playing ? '暂停' : '播放',
+                onPressed: () => unawaited(controller.toggle()),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                iconSize: 20,
+                style: IconButton.styleFrom(
+                  backgroundColor: qqGreen,
+                  foregroundColor: const Color(0xFF102015),
+                ),
+                icon: Icon(controller.playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+              ),
+              const SizedBox(width: 4),
+              _OverlayIconButton(
+                tooltip: '下一首',
+                icon: Icons.skip_next,
+                onPressed: controller.next,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: LinearProgressIndicator(
+                    value: _progress(controller),
+                    minHeight: 3,
+                    backgroundColor: Colors.white24,
+                    valueColor: const AlwaysStoppedAnimation<Color>(qqGreen),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                formatMusicDuration(controller.positionMs),
+                style: const TextStyle(color: Colors.white54, fontSize: 10),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

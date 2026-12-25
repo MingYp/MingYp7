@@ -69,10 +69,16 @@ class MusicOverlayService : Service() {
         private const val MINIMAL_HEIGHT_ONE_LINE_DP = 96
         private const val VINYL_WIDTH_DP = 336
         private const val VINYL_HEIGHT_DP = 176
+        private const val QQ_STATUS_WIDTH_DP = 300
+        private const val QQ_STATUS_HEIGHT_DP = 30
+        private const val QQ_FLOAT_WIDTH_DP = 320
+        private const val QQ_FLOAT_HEIGHT_DP = 170
+        private const val QQ_FLOAT_HEIGHT_ONE_LINE_DP = 150
 
-        // 原生认可的全部八种样式标识；集中维护供切换与挂载共用。
+        // 原生认可的全部十种样式标识；集中维护供切换与挂载共用。
         private val KNOWN_STYLES = setOf(
             "mini", "lyrics", "transparent", "statusBar", "pill", "glass", "minimal", "vinyl",
+            "qqStatus", "qqFloat",
         )
     }
 
@@ -272,9 +278,9 @@ class MusicOverlayService : Service() {
         currentStyle = if (style in KNOWN_STYLES) style else "mini"
         // 行数只接受 1 或 2；其它输入统一按双行处理。
         currentLines = if (lines == 1) 1 else 2
-        // 仅在真正从别的样式切入状态栏/透明歌词时给一个合适的默认落点；
+        // 仅在真正从别的样式切入状态栏/透明/QQ 纯字歌词时给一个合适的默认落点；
         // 之后切行数、重排或重新显示都保留用户亲手拖到的位置，不再强制拉回顶部。
-        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent")) {
+        if (previousStyle != currentStyle && currentStyle in setOf("statusBar", "transparent", "qqStatus")) {
             parameters?.let { layout ->
                 applyInitialPosition(layout, currentStyle)
             }
@@ -291,6 +297,8 @@ class MusicOverlayService : Service() {
         "glass" -> GLASS_WIDTH_DP
         "minimal" -> MINIMAL_WIDTH_DP
         "vinyl" -> VINYL_WIDTH_DP
+        "qqStatus" -> QQ_STATUS_WIDTH_DP
+        "qqFloat" -> QQ_FLOAT_WIDTH_DP
         // 迷你播放器及其余默认情况使用固定宽度。
         else -> MINI_WIDTH_DP
     }
@@ -304,6 +312,8 @@ class MusicOverlayService : Service() {
         "glass" -> if (currentLines == 1) GLASS_HEIGHT_ONE_LINE_DP else GLASS_HEIGHT_DP
         "minimal" -> if (currentLines == 1) MINIMAL_HEIGHT_ONE_LINE_DP else MINIMAL_HEIGHT_DP
         "vinyl" -> VINYL_HEIGHT_DP
+        "qqStatus" -> QQ_STATUS_HEIGHT_DP
+        "qqFloat" -> if (currentLines == 1) QQ_FLOAT_HEIGHT_ONE_LINE_DP else QQ_FLOAT_HEIGHT_DP
         // 迷你播放器使用固定高度，不受歌词行数设置影响。
         else -> MINI_HEIGHT_DP
     }
@@ -332,6 +342,11 @@ class MusicOverlayService : Service() {
             "transparent" -> {
                 layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
                 layout.y = statusBarBottomPx() + dp(36)
+            }
+            "qqStatus" -> {
+                // QQ 状态栏纯字紧贴状态栏下沿只留 2dp 缝（仍在安全区内不吞触摸），水平居中。
+                layout.x = ((screenW - targetW) / 2).coerceAtLeast(0)
+                layout.y = statusBarBottomPx() + dp(2)
             }
             else -> {
                 layout.x = (screenW - targetW - dp(12)).coerceAtLeast(0)
