@@ -623,7 +623,8 @@ class LanRoomManager {
           _mySeat = msg['seat'] as int;
           _maxPlayers = (msg['maxPlayers'] as int?) ?? _maxPlayers;
           _roomCode = msg['roomCode'] as String?;
-          _address = _address ?? _clientConnectAddress;
+          // address 按规范统一表示房主的局域网地址（与房主一致）；本机拨号用的入口地址可能只是中转桥或备选网卡 IP。
+          _address = (msg['address'] as String?) ?? _clientConnectAddress;
           _inviteText = msg['inviteText'] as String?;
           _applyWirePlayers(msg['players'] as List<Object?>? ?? <Object?>[]);
           _error = null;
