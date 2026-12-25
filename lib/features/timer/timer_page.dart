@@ -39,6 +39,18 @@ import 'world_clock_page.dart';
 import 'timer_work_page.dart';
 import 'focus_sound_page.dart';
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
+
+// 时间主页更多菜单可隐藏的项目；底部固定设置入口不在清单内。
+const List<MenuVisibilityOption> _timerMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'world_clock', label: '世界时钟'),
+      MenuVisibilityOption(key: 'bedtime', label: '就寝提醒'),
+      MenuVisibilityOption(key: 'focus_sound', label: '专注背景音（白噪音）'),
+      MenuVisibilityOption(key: 'work', label: '排班 / 工时打卡'),
+      MenuVisibilityOption(key: 'switch', label: '切换工具'),
+    ];
 
 // #region 入口与生命周期
 /// 时间工具的四个标签，首页选日历，旧系统入口仍可进入原闹钟标签。
@@ -127,6 +139,7 @@ class _TimerPageState extends State<TimerPage>
     super.initState();
     _client.addListener(_changed);
     _tabs.addListener(_tabChanged);
+    unawaited(_loadMenuVisibility());
     // 只有不是「只看日历」、或悬浮窗已在运行时才准备计时引擎。
     if (widget.initialTab != TimeToolTab.calendar ||
         _client.state.overlayVisible) {
@@ -487,6 +500,33 @@ class _TimerPageState extends State<TimerPage>
   // #endregion
 
   // #region 主页面
+  /// 预读共享菜单隐藏配置，完成后刷新页面以便菜单使用最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开时间主页菜单显示设置并保存；不影响计时、闹钟或排班状态。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '时间菜单显示设置',
+      options: _timerMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('timer').toList(),
+    );
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('timer', hidden);
+      if (!mounted) return;
+      setState(() {});
+      _showMessage('菜单显示设置已保存');
+    } catch (error) {
+      if (mounted) _showMessage('保存菜单显示设置失败：$error');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final TimerViewState state = _client.state;
@@ -543,50 +583,58 @@ class _TimerPageState extends State<TimerPage>
                       ),
                     ),
                   );
+                // 固定菜单显示设置入口，不受隐藏配置影响。
+                case 'menuVisibility':
+                  unawaited(_openMenuVisibility());
               }
             },
-            itemBuilder: (_) => const <PopupMenuEntry<String>>[
-              PopupMenuItem<String>(
-                value: 'world_clock',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.public),
-                  title: Text('世界时钟'),
+            itemBuilder: (_) => buildConfigurableMenuItems<String>(
+              hiddenKeys: MenuVisibilityStore.instance.hiddenFor('timer'),
+              keyOf: (String value) => value,
+              settingsValue: 'menuVisibility',
+              entries: const <PopupMenuEntry<String>>[
+                PopupMenuItem<String>(
+                  value: 'world_clock',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.public),
+                    title: Text('世界时钟'),
+                  ),
                 ),
-              ),
-              PopupMenuItem<String>(
-                value: 'bedtime',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.bedtime_outlined),
-                  title: Text('就寝提醒'),
+                PopupMenuItem<String>(
+                  value: 'bedtime',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.bedtime_outlined),
+                    title: Text('就寝提醒'),
+                  ),
                 ),
-              ),
-              PopupMenuItem<String>(
-                value: 'focus_sound',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.graphic_eq),
-                  title: Text('专注背景音（白噪音）'),
+                PopupMenuItem<String>(
+                  value: 'focus_sound',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.graphic_eq),
+                    title: Text('专注背景音（白噪音）'),
+                  ),
                 ),
-              ),
-              PopupMenuItem<String>(
-                value: 'work',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.work_history_outlined),
-                  title: Text('排班 / 工时打卡'),
+                PopupMenuItem<String>(
+                  value: 'work',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.work_history_outlined),
+                    title: Text('排班 / 工时打卡'),
+                  ),
                 ),
-              ),
-              PopupMenuItem<String>(
-                value: 'switch',
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.swap_horiz),
-                  title: Text('切换工具'),
+                PopupMenuItem<String>(
+                  value: 'switch',
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.swap_horiz),
+                    title: Text('切换工具'),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           // 忙碌时标题栏显示一个小转圈。
           if (_busy)

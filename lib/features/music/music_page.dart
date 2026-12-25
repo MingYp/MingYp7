@@ -14,6 +14,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_widgets.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 import '../browser/browser_page.dart';
 import 'lrc_domain.dart';
 import 'lyrics_timing_page.dart';
@@ -23,7 +25,20 @@ import 'qq_music_domain.dart';
 
 // #region 菜单动作与模式图标
 /// 标题栏溢出菜单的动作；只做低频操作，避免占满标题栏。
-enum _MusicMenuAction { toggleOverlay, stop }
+enum _MusicMenuAction {
+  toggleOverlay,
+  stop,
+
+  /// 固定菜单显示设置入口，不参与隐藏。
+  menuVisibility,
+}
+
+// 音乐主页弹出菜单可隐藏的项目；底部「菜单显示设置…」固定保留。
+const List<MenuVisibilityOption> _musicMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'toggleOverlay', label: '显示 / 关闭悬浮窗'),
+      MenuVisibilityOption(key: 'stop', label: '停止播放'),
+    ];
 
 /// 列表项溢出菜单的动作。
 enum _TrackMenuAction { play, importLyrics, editTiming, exportMp3, delete }
@@ -97,6 +112,38 @@ class _MusicPageState extends State<MusicPage> {
   void initState() {
     super.initState();
     unawaited(_controller.initialize());
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置；完成后刷新以便菜单使用最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开音乐菜单显示设置并保存；只改菜单显示，不改播放或悬浮状态。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '音乐菜单显示设置',
+      options: _musicMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('music').toList(),
+    );
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('music', hidden);
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('菜单显示设置已保存')));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存菜单显示设置失败：$error')));
+      }
+    }
   }
 
   /// 销毁时释放搜索输入框控制器，避免监听残留。
@@ -125,9 +172,8 @@ class _MusicPageState extends State<MusicPage> {
     final String message = result.failures.isEmpty
         ? '已导入 ${result.imported} 首歌曲'
         : '已导入 ${result.imported} 首，${result.failures.length} 首失败：${result.failures.first}';
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   // ---------------- 本地歌曲导出 MP3 交互状态 ----------------
@@ -172,18 +218,18 @@ class _MusicPageState extends State<MusicPage> {
   Future<void> _exportSingleTrack(MusicTrack track) async {
     final MusicController controller = _controller;
     if (controller.exportBusy) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已有导出任务正在进行，请稍后再试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已有导出任务正在进行，请稍后再试')));
       return;
     }
-    final MusicExportResult result = await controller.exportSingleTrackToMp3(track);
+    final MusicExportResult result = await controller.exportSingleTrackToMp3(
+      track,
+    );
     if (!mounted) return;
     // 取消选择另存位置时轻提示；成功说明是直接复制还是转码完成。
     if (result.cancelled) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已取消导出')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已取消导出')));
       return;
     }
     if (result.savedCount > 0) {
@@ -200,7 +246,9 @@ class _MusicPageState extends State<MusicPage> {
     }
     await _showExportResultDialog(
       title: '导出失败',
-      lines: result.failures.isEmpty ? <String>['未能完成 MP3 导出'] : result.failures,
+      lines: result.failures.isEmpty
+          ? <String>['未能完成 MP3 导出']
+          : result.failures,
     );
   }
 
@@ -212,9 +260,8 @@ class _MusicPageState extends State<MusicPage> {
         if (_exportSelectedIds.contains(track.id)) track,
     ];
     if (selected.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('请先勾选要导出的歌曲')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请先勾选要导出的歌曲')));
       return;
     }
     final bool? confirmed = await showDialog<bool>(
@@ -241,7 +288,9 @@ class _MusicPageState extends State<MusicPage> {
     );
     if (!mounted || confirmed != true) return;
 
-    final MusicExportResult result = await controller.exportTracksToMp3Folder(selected);
+    final MusicExportResult result = await controller.exportTracksToMp3Folder(
+      selected,
+    );
     if (!mounted) return;
     // 批量流程结束后退出多选模式，界面回到正常播放列表。
     setState(() {
@@ -257,7 +306,8 @@ class _MusicPageState extends State<MusicPage> {
         lines: <String>[summary, '', '未导出的歌曲：', ...result.failures],
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(summary)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(summary)));
     }
   }
 
@@ -290,9 +340,8 @@ class _MusicPageState extends State<MusicPage> {
     }
     // 没有当前歌曲时退出，引导用户先在列表里点一首。
     if (_controller.currentPath == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('先在播放列表里点一首歌，再打开悬浮窗')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('先在播放列表里点一首歌，再打开悬浮窗')));
       return;
     }
     // 授权缺失等错误由控制器写入 error，页面顶部错误条会显示指引。
@@ -333,9 +382,8 @@ class _MusicPageState extends State<MusicPage> {
     final bool saved = await _controller.importLyrics(track);
     // 页面已销毁或导入失败时不再弹提示；失败原因由控制器顶部错误条展示。
     if (!mounted || !saved) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已为「${track.displayTitle}」导入歌词')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已为「${track.displayTitle}」导入歌词')));
   }
 
   /// 打开歌词时间校准页；返回 true 时用 SnackBar 告诉用户校准已保存。
@@ -348,9 +396,8 @@ class _MusicPageState extends State<MusicPage> {
     );
     // 页面已销毁或用户没有保存时不再提示。
     if (!mounted || saved != true) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('歌词时间校准已保存')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('歌词时间校准已保存')));
   }
 
   /// 处理标题栏菜单动作。
@@ -362,6 +409,9 @@ class _MusicPageState extends State<MusicPage> {
       // 停止会结束前台服务并移除媒体通知，列表仍保留。
       case _MusicMenuAction.stop:
         unawaited(_controller.stop());
+      // 固定恢复入口始终可用。
+      case _MusicMenuAction.menuVisibility:
+        unawaited(_openMenuVisibility());
     }
   }
 
@@ -400,8 +450,7 @@ class _MusicPageState extends State<MusicPage> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         settings: const RouteSettings(name: '/tool/browser'),
-        builder: (_) =>
-            const BrowserPage(initialUrl: 'https://y.qq.com/'),
+        builder: (_) => const BrowserPage(initialUrl: 'https://y.qq.com/'),
       ),
     );
     // 从压栈页面正常返回时自动尝试同步一次；同步不上也不报错条，只给可继续操作的轻提示。
@@ -511,9 +560,9 @@ class _MusicPageState extends State<MusicPage> {
     await _controller.logoutQq();
     // 页面已销毁时不弹提示。
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已清除音乐工具的 QQ 登录快照（网页登录会话保留）')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已清除音乐工具的 QQ 登录快照（网页登录会话保留）')));
   }
 
   /// 页面主体：加载中显示进度圈，否则显示「本地 / QQ 音乐」分段切换与对应内容。
@@ -627,7 +676,9 @@ class _MusicPageState extends State<MusicPage> {
                       ? null
                       : _toggleExportSelectionMode,
                   icon: Icon(
-                    _exportSelecting ? Icons.close : Icons.file_download_outlined,
+                    _exportSelecting
+                        ? Icons.close
+                        : Icons.file_download_outlined,
                     size: 20,
                   ),
                   label: Text(_exportSelecting ? '退出' : '导出 MP3'),
@@ -652,9 +703,11 @@ class _MusicPageState extends State<MusicPage> {
                           ),
                         ),
                         TextButton(
-                          onPressed: () => _toggleSelectAllForExport(controller),
+                          onPressed: () =>
+                              _toggleSelectAllForExport(controller),
                           child: Text(
-                            _exportSelectedIds.length == controller.tracks.length
+                            _exportSelectedIds.length ==
+                                    controller.tracks.length
                                 ? '取消全选'
                                 : '全选',
                           ),
@@ -666,7 +719,8 @@ class _MusicPageState extends State<MusicPage> {
                       width: double.infinity,
                       child: FilledButton.icon(
                         onPressed:
-                            (controller.exportBusy || _exportSelectedIds.isEmpty)
+                            (controller.exportBusy ||
+                                _exportSelectedIds.isEmpty)
                             ? null
                             : () => unawaited(_runBatchExport(controller)),
                         icon: const Icon(Icons.download, size: 20),
@@ -726,9 +780,8 @@ class _MusicPageState extends State<MusicPage> {
               exportSelected: _exportSelectedIds.contains(
                 controller.tracks[index].id,
               ),
-              onToggleExportSelect: () => _toggleExportSelected(
-                controller.tracks[index].id,
-              ),
+              onToggleExportSelect: () =>
+                  _toggleExportSelected(controller.tracks[index].id),
             ),
         ],
       );
@@ -762,31 +815,38 @@ class _MusicPageState extends State<MusicPage> {
             PopupMenuButton<_MusicMenuAction>(
               tooltip: '更多播放操作',
               onSelected: _onMenuAction,
-              itemBuilder: (_) => <PopupMenuEntry<_MusicMenuAction>>[
-                PopupMenuItem<_MusicMenuAction>(
-                  value: _MusicMenuAction.toggleOverlay,
-                  child: ListTile(
-                    leading: Icon(
-                      controller.overlayVisible
-                          ? Icons.close
-                          : Icons.picture_in_picture_alt_outlined,
+              itemBuilder: (_) => buildConfigurableMenuItems<_MusicMenuAction>(
+                hiddenKeys: MenuVisibilityStore.instance.hiddenFor('music'),
+                keyOf: (_MusicMenuAction action) => action.name,
+                settingsValue: _MusicMenuAction.menuVisibility,
+                entries: <PopupMenuEntry<_MusicMenuAction>>[
+                  PopupMenuItem<_MusicMenuAction>(
+                    value: _MusicMenuAction.toggleOverlay,
+                    child: ListTile(
+                      leading: Icon(
+                        controller.overlayVisible
+                            ? Icons.close
+                            : Icons.picture_in_picture_alt_outlined,
+                      ),
+                      title: Text(
+                        controller.overlayVisible ? '关闭悬浮窗' : '显示悬浮窗',
+                      ),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
                     ),
-                    title: Text(controller.overlayVisible ? '关闭悬浮窗' : '显示悬浮窗'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
                   ),
-                ),
-                PopupMenuItem<_MusicMenuAction>(
-                  value: _MusicMenuAction.stop,
-                  enabled: controller.currentPath != null,
-                  child: const ListTile(
-                    leading: Icon(Icons.stop_circle_outlined),
-                    title: Text('停止播放'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
+                  PopupMenuItem<_MusicMenuAction>(
+                    value: _MusicMenuAction.stop,
+                    enabled: controller.currentPath != null,
+                    child: const ListTile(
+                      leading: Icon(Icons.stop_circle_outlined),
+                      title: Text('停止播放'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -871,7 +931,8 @@ class _MusicPageState extends State<MusicPage> {
         Text(
           controller.onlineResults.isNotEmpty
               ? '搜索结果（已加载 ${controller.onlineResults.length} / 共 ${controller.onlineResultTotal} 首）'
-              : (controller.lastOnlineQuery.isNotEmpty && !controller.onlineSearching
+              : (controller.lastOnlineQuery.isNotEmpty &&
+                        !controller.onlineSearching
                     ? '没有找到「${controller.lastOnlineQuery}」相关歌曲'
                     : '搜索你想听的歌'),
           style: Theme.of(context).textTheme.titleSmall,
@@ -879,19 +940,19 @@ class _MusicPageState extends State<MusicPage> {
         const SizedBox(height: 4),
         Text(
           '点歌曲开始在线试听（搜索结果作临时队列，不写进本地库）；点右侧下载图标会把歌曲和歌词一起下载并自动加入「本地」页。',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 8),
         // 按结果顺序渲染列表项；点击行播放在线流，下载按钮单独把音频与歌词入库到本地。
         for (int index = 0; index < controller.onlineResults.length; index++)
           _OnlineResultTile(
-            track: controller.onlineDisplayTrack(controller.onlineResults[index]),
+            track: controller.onlineDisplayTrack(
+              controller.onlineResults[index],
+            ),
             song: controller.onlineResults[index],
             controller: controller,
-            onPlay: () =>
-                unawaited(controller.playOnlineIndex(index)),
+            onPlay: () => unawaited(controller.playOnlineIndex(index)),
             onDownload: () =>
                 unawaited(_downloadOnlineSong(controller.onlineResults[index])),
           ),
@@ -924,7 +985,9 @@ class _MusicPageState extends State<MusicPage> {
             Row(
               children: <Widget>[
                 Icon(
-                  loggedIn ? Icons.account_circle : Icons.account_circle_outlined,
+                  loggedIn
+                      ? Icons.account_circle
+                      : Icons.account_circle_outlined,
                   size: 32,
                   color: loggedIn
                       ? Theme.of(context).colorScheme.primary
@@ -1314,9 +1377,7 @@ class _LyricsPanel extends StatelessWidget {
     // 有时间轴时按文档行展示；没有时间轴时按纯文本行展示，二者都能在这里读到全文。
     final List<String> lines = timed == null
         ? plainLyricLines(track.lrc)
-        : timed.lines
-              .map((LrcLine line) => line.text)
-              .toList(growable: false);
+        : timed.lines.map((LrcLine line) => line.text).toList(growable: false);
     final String preview = lines.isEmpty ? '没有可显示的歌词行' : lines.join('\n');
     return Card(
       margin: EdgeInsets.zero,
@@ -1344,7 +1405,9 @@ class _LyricsPanel extends StatelessWidget {
                         : '纯文本歌词：接口未提供时间轴，不随播放高亮。')
                   : '已校准时间轴 · ${timed.lines.length} 句',
               style: theme.textTheme.bodySmall?.copyWith(
-                color: timed == null ? colors.tertiary : colors.onSurfaceVariant,
+                color: timed == null
+                    ? colors.tertiary
+                    : colors.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: 8),
@@ -1432,8 +1495,7 @@ class _OverlayPanel extends StatelessWidget {
               runSpacing: 8,
               children: <Widget>[
                 // 遍历全部悬浮样式生成可选项，图标与文案取自同一个枚举。
-                for (final MusicOverlayStyle style
-                    in MusicOverlayStyle.values)
+                for (final MusicOverlayStyle style in MusicOverlayStyle.values)
                   ChoiceChip(
                     avatar: Icon(_overlayStyleIcon(style), size: 18),
                     label: Text(style.label),
@@ -1501,10 +1563,7 @@ class _OverlayPanel extends StatelessWidget {
               alignment: Alignment.centerLeft,
               child: FilledButton.tonalIcon(
                 onPressed: () => unawaited(onToggleOverlay()),
-                icon: Icon(
-                  visible ? Icons.close : Icons.open_in_new,
-                  size: 18,
-                ),
+                icon: Icon(visible ? Icons.close : Icons.open_in_new, size: 18),
                 label: Text(visible ? '关闭悬浮窗' : '显示悬浮窗'),
               ),
             ),
@@ -1613,7 +1672,9 @@ class _StatusBarConfigEditor extends StatelessWidget {
                         ? Icon(
                             Icons.check,
                             size: 16,
-                            color: hex.toUpperCase() == 'FFFFFF' || hex.toUpperCase() == '31C27C'
+                            color:
+                                hex.toUpperCase() == 'FFFFFF' ||
+                                    hex.toUpperCase() == '31C27C'
                                 ? const Color(0xFF14532D)
                                 : Colors.white,
                           )
@@ -1637,7 +1698,8 @@ class _StatusBarConfigEditor extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        color: Theme.of(context).colorScheme.surfaceContainerHighest
+            .withValues(alpha: 0.45),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
@@ -1740,7 +1802,9 @@ class _StatusBarConfigEditor extends StatelessWidget {
                     ],
                     selected: <String>{cfg.align},
                     onSelectionChanged: (Set<String> s) => unawaited(
-                      controller.updateStatusBarConfig(cfg.copyWith(align: s.first)),
+                      controller.updateStatusBarConfig(
+                        cfg.copyWith(align: s.first),
+                      ),
                     ),
                   ),
                 ),
@@ -1838,7 +1902,8 @@ class _DesktopLyricConfigEditor extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        color: Theme.of(context).colorScheme.surfaceContainerHighest
+            .withValues(alpha: 0.45),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
@@ -1878,7 +1943,10 @@ class _DesktopLyricConfigEditor extends StatelessWidget {
               ),
               SizedBox(
                 width: 32,
-                child: Text('${cfg.fontSize.round()}', textAlign: TextAlign.right),
+                child: Text(
+                  '${cfg.fontSize.round()}',
+                  textAlign: TextAlign.right,
+                ),
               ),
             ],
           ),
@@ -2024,77 +2092,77 @@ class _TrackTile extends StatelessWidget {
                 color: exportSelected ? colors.primary : colors.outline,
               )
             : PopupMenuButton<_TrackMenuAction>(
-          tooltip: '歌曲操作',
-          onSelected: (_TrackMenuAction action) {
-            switch (action) {
-              // 菜单播放与点整行效果相同。
-              case _TrackMenuAction.play:
-                onPlay();
-              // 导入歌词让用户显式选择 .lrc，成功后页面会刷新当前歌词。
-              case _TrackMenuAction.importLyrics:
-                onImportLyrics();
-              // 校准时间进入独立编辑页，可逐句填写或取当前播放进度。
-              case _TrackMenuAction.editTiming:
-                onEditLyricsTiming();
-              // 导出 MP3 交给页面处理另存位置与转码反馈。
-              case _TrackMenuAction.exportMp3:
-                onExportMp3();
-              // 删除会先弹确认框。
-              case _TrackMenuAction.delete:
-                onDelete();
-            }
-          },
-          itemBuilder: (_) => <PopupMenuEntry<_TrackMenuAction>>[
-            const PopupMenuItem<_TrackMenuAction>(
-              value: _TrackMenuAction.play,
-              child: ListTile(
-                leading: Icon(Icons.play_arrow),
-                title: Text('播放'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
+                tooltip: '歌曲操作',
+                onSelected: (_TrackMenuAction action) {
+                  switch (action) {
+                    // 菜单播放与点整行效果相同。
+                    case _TrackMenuAction.play:
+                      onPlay();
+                    // 导入歌词让用户显式选择 .lrc，成功后页面会刷新当前歌词。
+                    case _TrackMenuAction.importLyrics:
+                      onImportLyrics();
+                    // 校准时间进入独立编辑页，可逐句填写或取当前播放进度。
+                    case _TrackMenuAction.editTiming:
+                      onEditLyricsTiming();
+                    // 导出 MP3 交给页面处理另存位置与转码反馈。
+                    case _TrackMenuAction.exportMp3:
+                      onExportMp3();
+                    // 删除会先弹确认框。
+                    case _TrackMenuAction.delete:
+                      onDelete();
+                  }
+                },
+                itemBuilder: (_) => <PopupMenuEntry<_TrackMenuAction>>[
+                  const PopupMenuItem<_TrackMenuAction>(
+                    value: _TrackMenuAction.play,
+                    child: ListTile(
+                      leading: Icon(Icons.play_arrow),
+                      title: Text('播放'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                    ),
+                  ),
+                  PopupMenuItem<_TrackMenuAction>(
+                    value: _TrackMenuAction.importLyrics,
+                    child: ListTile(
+                      leading: const Icon(Icons.lyrics_outlined),
+                      // 已有歌词时改叫「更换歌词」，用户能一眼看出会覆盖旧歌词。
+                      title: Text(track.lrc == null ? '导入歌词' : '更换歌词'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                    ),
+                  ),
+                  // 已有歌词时才显示校准入口；纯文本歌词可在这里逐句对齐时间。
+                  if (track.lrc != null)
+                    const PopupMenuItem<_TrackMenuAction>(
+                      value: _TrackMenuAction.editTiming,
+                      child: ListTile(
+                        leading: Icon(Icons.tune),
+                        title: Text('校准歌词时间'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                      ),
+                    ),
+                  const PopupMenuItem<_TrackMenuAction>(
+                    value: _TrackMenuAction.exportMp3,
+                    child: ListTile(
+                      leading: Icon(Icons.file_download_outlined),
+                      title: Text('导出 MP3'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                    ),
+                  ),
+                  const PopupMenuItem<_TrackMenuAction>(
+                    value: _TrackMenuAction.delete,
+                    child: ListTile(
+                      leading: Icon(Icons.delete_outline),
+                      title: Text('删除'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                    ),
+                  ),
+                ],
               ),
-            ),
-            PopupMenuItem<_TrackMenuAction>(
-              value: _TrackMenuAction.importLyrics,
-              child: ListTile(
-                leading: const Icon(Icons.lyrics_outlined),
-                // 已有歌词时改叫「更换歌词」，用户能一眼看出会覆盖旧歌词。
-                title: Text(track.lrc == null ? '导入歌词' : '更换歌词'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-              ),
-            ),
-            // 已有歌词时才显示校准入口；纯文本歌词可在这里逐句对齐时间。
-            if (track.lrc != null)
-              const PopupMenuItem<_TrackMenuAction>(
-                value: _TrackMenuAction.editTiming,
-                child: ListTile(
-                  leading: Icon(Icons.tune),
-                  title: Text('校准歌词时间'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                ),
-              ),
-            const PopupMenuItem<_TrackMenuAction>(
-              value: _TrackMenuAction.exportMp3,
-              child: ListTile(
-                leading: Icon(Icons.file_download_outlined),
-                title: Text('导出 MP3'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-              ),
-            ),
-            const PopupMenuItem<_TrackMenuAction>(
-              value: _TrackMenuAction.delete,
-              child: ListTile(
-                leading: Icon(Icons.delete_outline),
-                title: Text('删除'),
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -2273,9 +2341,11 @@ class _MusicCover extends StatelessWidget {
             width: size,
             height: size,
             fit: BoxFit.cover,
-            errorBuilder:
-                (BuildContext context, Object error, StackTrace? stack) =>
-                    fallback,
+            errorBuilder: (
+              BuildContext context,
+              Object error,
+              StackTrace? stack,
+            ) => fallback,
           );
     return Container(
       width: size,

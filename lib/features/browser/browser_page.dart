@@ -39,8 +39,49 @@ import 'browser_tools_sheet.dart';
 import 'url_utils.dart' show isValidHttpUrl;
 import '../notes/notes_repository.dart' show NotesRepository;
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 
 export 'browser_tabs_page.dart' show BrowserPage;
+
+// 可被隐藏的全部上网菜单项；底部固定「菜单显示设置…」不在清单内。
+const List<MenuVisibilityOption>
+_browserMenuVisibilityOptions = <MenuVisibilityOption>[
+  MenuVisibilityOption(key: 'newTab', label: '新建标签', group: '标签'),
+  MenuVisibilityOption(key: 'closedTabs', label: '最近关闭页', group: '标签'),
+  MenuVisibilityOption(key: 'bookmarks', label: '收藏-js脚本', group: '收藏与记录'),
+  MenuVisibilityOption(key: 'history', label: '历史记录', group: '收藏与记录'),
+  MenuVisibilityOption(key: 'folders', label: '文件夹', group: '收藏与记录'),
+  MenuVisibilityOption(key: 'downloads', label: '下载清单', group: '收藏与记录'),
+  MenuVisibilityOption(key: 'find', label: '页内查找', group: '页面操作'),
+  MenuVisibilityOption(key: 'copy', label: '复制当前链接', group: '页面操作'),
+  MenuVisibilityOption(key: 'external', label: '手动用系统浏览器打开', group: '页面操作'),
+  MenuVisibilityOption(key: 'fullscreen', label: '整页横屏全屏', group: '页面操作'),
+  MenuVisibilityOption(key: 'reader', label: '长文阅读模式', group: '页面操作'),
+  MenuVisibilityOption(key: 'offline', label: '离线长文', group: '页面操作'),
+  MenuVisibilityOption(key: 'tools', label: '网页工具与搜索引擎…', group: '网页工具'),
+  MenuVisibilityOption(key: 'source', label: '查看网页源码', group: '网页工具'),
+  MenuVisibilityOption(key: 'share', label: '分享到其他 App', group: '网页工具'),
+  MenuVisibilityOption(
+    key: 'longScreenshot',
+    label: '网页长截图：整页存成一张长图',
+    group: '网页工具',
+  ),
+  MenuVisibilityOption(key: 'videos', label: '视频嗅探：找本页视频地址', group: '网页工具'),
+  MenuVisibilityOption(key: 'colorPick', label: '网页取色：长按页面元素', group: '网页工具'),
+  MenuVisibilityOption(
+    key: 'translate',
+    label: '网页翻译（中文，Google 翻译代理）',
+    group: '网页工具',
+  ),
+  MenuVisibilityOption(key: 'blockPick', label: '屏蔽广告：点选要隐藏的区块', group: '广告屏蔽'),
+  MenuVisibilityOption(key: 'blockUndo', label: '撤销上一条屏蔽', group: '广告屏蔽'),
+  MenuVisibilityOption(
+    key: 'blockRules',
+    label: '屏蔽规则仓库（查看/导入/导出）',
+    group: '广告屏蔽',
+  ),
+];
 
 // #region 入口与界面状态
 /// 单标签页面由BrowserPage工作区组合，initialUrl仅首次生效，不与其他标签共享控制器。
@@ -110,6 +151,7 @@ class _BrowserPageState extends BrowserTabState {
   BrowserSearchEngine _engine = BrowserSearchEngine.bing;
   // 浏览器增强设置：桌面版、无图、字号、强制暗色、视频倍速与搜索引擎选择。
   BrowserToolSettings _tools = const BrowserToolSettings();
+  // 上网菜单隐藏键统一存共享 MenuVisibilityStore 的 'browser' 作用域。
   // 划词菜单同时只允许一个底部选择面板，避免多次消息叠加。
   bool _selectionSheetOpen = false;
   // 网页取色模式是否已开启（仅影响下一次点击的提示与状态，不修改网页样式）。
@@ -121,6 +163,7 @@ class _BrowserPageState extends BrowserTabState {
   bool _ready = false;
   bool _initializing = false;
   bool _loading = false;
+
   /// 是否正在抓取网页长截图：抓取期间不重复发起。
   bool _capturing = false;
   int _progress = 0;
@@ -243,7 +286,8 @@ class _BrowserPageState extends BrowserTabState {
     final int? localId = browserLocalHtmlIdFromUrl(url);
     // 普通网页保持原始网址，地址栏继续允许用户直接修改和提交。
     if (localId == null) return url;
-    final String name = _localHtmlNames[localId] ?? browserLocalHtmlDisplayName(url);
+    final String name =
+        _localHtmlNames[localId] ?? browserLocalHtmlDisplayName(url);
     return name == '本地 HTML' ? name : '本地 HTML · $name';
   }
 
@@ -253,6 +297,13 @@ class _BrowserPageState extends BrowserTabState {
     super.initState();
     _controller = WebViewController(onPermissionRequest: _denyPermission);
     unawaited(_initialize());
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置；完成后刷新本页以便菜单打开时直接取到最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
   }
 
   /// 依赖变化时检查一次：本页已被别的路由盖住却还在全屏，就主动退出全屏。
@@ -339,9 +390,11 @@ class _BrowserPageState extends BrowserTabState {
 
   /// 读取浏览器增强工具设置；读取失败回退默认设置并给出一次提示。
   Future<(BrowserToolSettings, String?)> _readToolsPreference() async {
-    try { // 读库失败时回退默认设置并附带提示文案
+    try {
+      // 读库失败时回退默认设置并附带提示文案
       return (await BrowserRepository.getToolSettings(), null);
-    } catch (error) { // 捕获异常转为默认设置，不阻断浏览器初始化
+    } catch (error) {
+      // 捕获异常转为默认设置，不阻断浏览器初始化
       return (
         const BrowserToolSettings(),
         '网页工具设置暂时未能读取，仍按默认浏览行为：${_errorText(error)}',
@@ -502,11 +555,13 @@ class _BrowserPageState extends BrowserTabState {
             _information = '初始网址无效，请在地址栏修改；不会自动替调用方搜索。';
           });
           _addressFocus.requestFocus();
-        } else { // 有效初始网址：走唯一加载入口
+        } else {
+          // 有效初始网址：走唯一加载入口
           // 有效初始网址沿用唯一加载入口，保证历史与权限规则一致。
           await _load(uri);
         }
-      } else { // 没有指定初始网址：打开默认首页
+      } else {
+        // 没有指定初始网址：打开默认首页
         // 没有调用方指定网址时才打开首页，签到的目标网址不能被 Bing 覆盖。
         await _load(Uri.parse(_homeUrl));
       }
@@ -727,11 +782,7 @@ class _BrowserPageState extends BrowserTabState {
   }
 
   /// 把本地 HTML 收藏的私有副本交给当前标签的 WebView，并保留虚拟地址作为页面身份。
-  Future<void> _loadLocalHtml(
-    int id,
-    int navigation,
-    String target,
-  ) async {
+  Future<void> _loadLocalHtml(int id, int navigation, String target) async {
     final BrowserLocalHtmlDocument? document =
         await BrowserLocalHtmlStore.getById(id);
     // 收藏已删除或旧地址失效时明确报错，不加载同名或另一份文档替代。
@@ -960,8 +1011,8 @@ class _BrowserPageState extends BrowserTabState {
       final int? localHtmlId = browserLocalHtmlIdFromUrl(first);
       // 本地 HTML 可能没有 title 标签，回退到用户文件名让标签页和收藏不显示空白标题。
       if (localHtmlId != null && title.trim().isEmpty) {
-        title = _localHtmlNames[localHtmlId] ??
-            browserLocalHtmlDisplayName(first);
+        title =
+            _localHtmlNames[localHtmlId] ?? browserLocalHtmlDisplayName(first);
       }
       final bool back = await _controller.canGoBack();
       final bool forward = await _controller.canGoForward();
@@ -1014,7 +1065,8 @@ class _BrowserPageState extends BrowserTabState {
       if (_blockPicking) unawaited(_injectBlockPicker());
       try {
         // 网页查询独立星标；本地 HTML 已保存在收藏页，用实心星标避免重复收藏入口。
-        final bool marked = local || (http && await BrowserRepository.isBookmarked(url));
+        final bool marked =
+            local || (http && await BrowserRepository.isBookmarked(url));
         // 收藏查询返回时再复核代次，旧网址不能覆盖当前页星标。
         if (!mounted || navigation != _navigationId || request != _metadataId) {
           return;
@@ -1649,7 +1701,9 @@ class _BrowserPageState extends BrowserTabState {
       if (!mounted) return;
       if (url != null) {
         // 用户选了某条记录：网页走原 HTTP(S) 导航，本地 HTML 走同一标签的本地加载入口。
-        final Uri? localUri = isBrowserLocalHtmlUrl(url) ? Uri.parse(url) : null;
+        final Uri? localUri = isBrowserLocalHtmlUrl(url)
+            ? Uri.parse(url)
+            : null;
         // 能解析成本地收藏或 HTTP(S) 地址才导航，
         // 脏数据不猜、不搜索，只提示去管理页修改或删除。
         final Uri? uri = parseHttpAddress(url);
@@ -2181,7 +2235,8 @@ class _BrowserPageState extends BrowserTabState {
                   // 点输入框外面收起键盘，避免键盘长期占住半屏。
                   onTapOutside: (_) => _addressFocus.unfocus(),
                   decoration: InputDecoration(
-                    hintText: '网址或关键词 · ${_tools.activeCustomEngine?.name ?? searchEngineLabel(_engine)}',
+                    hintText:
+                        '网址或关键词 · ${_tools.activeCustomEngine?.name ?? searchEngineLabel(_engine)}',
                     isDense: true,
                     filled: true,
                     // 左侧图标同时充当安全状态指示：警告 > 锁 > 明文 > 搜索。
@@ -2598,7 +2653,8 @@ class _BrowserPageState extends BrowserTabState {
     // 用户取消或页面已关闭时保持原设置。
     if (next == null || !mounted) return;
     final bool desktopChanged = next.desktopSite != _tools.desktopSite;
-    try { // 持久化失败时保留原设置并提示用户重试
+    try {
+      // 持久化失败时保留原设置并提示用户重试
       await BrowserRepository.setToolSettings(next);
       // 把内置搜索选择同步回旧偏好键，保持旧版本的地址栏行为一致。
       await BrowserRepository.setSearchEngine(
@@ -2616,8 +2672,11 @@ class _BrowserPageState extends BrowserTabState {
       _tools = next;
       _engine = parseSearchEngine(next.searchEngineKey);
     });
-    try { // UA 设置失败只影响桌面版，不阻断其他设置的生效
-      await _controller.setUserAgent(next.desktopSite ? kDesktopUserAgent : null);
+    try {
+      // UA 设置失败只影响桌面版，不阻断其他设置的生效
+      await _controller.setUserAgent(
+        next.desktopSite ? kDesktopUserAgent : null,
+      );
     } catch (error) {
       // UA 设置失败只影响桌面版，提示用户而不回滚已保存的其他设置。
       if (mounted) _showMessage('桌面版标识设置失败：${_errorText(error)}');
@@ -2626,7 +2685,7 @@ class _BrowserPageState extends BrowserTabState {
     if (desktopChanged && _hasPage) {
       // 正在加载中时由原刷新/停止逻辑负责，避免叠加两次导航。
       if (!_loading) await _reloadOrStop();
-    // 仅样式类设置变化时直接重新注入脚本，无需重新加载页面。
+      // 仅样式类设置变化时直接重新注入脚本，无需重新加载页面。
     } else {
       // 其余样式类设置直接对当前页面重新注入，无需重新加载。
       await _applyPageTools(_navigationId);
@@ -2635,13 +2694,40 @@ class _BrowserPageState extends BrowserTabState {
     if (mounted) _showMessage('网页工具设置已保存');
   }
 
+  /// 打开菜单显示设置并保存；只更新共享菜单过滤配置，不触发 UA、页面样式或网页重载。
+  Future<void> _openMenuVisibility() async {
+    if (!mounted) return;
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '上网菜单显示设置',
+      options: _browserMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('browser').toList(),
+    );
+    // 用户取消时不做任何写入。
+    if (hidden == null || !mounted) return;
+    try {
+      // 落库失败保留旧菜单显示配置并给出可读原因
+      await MenuVisibilityStore.instance.saveScope('browser', hidden);
+    } catch (error) {
+      if (mounted) _showMessage('保存菜单显示设置失败：${_errorText(error)}');
+      return;
+    }
+    if (!mounted) return;
+    // 共享缓存已更新，触发本页重绘；其他标签下次打开菜单也会直接读取最新缓存。
+    setState(() {});
+    _showMessage('菜单显示设置已保存');
+  }
+
   /// 把当前工具设置以脚本形式注入页面；只影响显示与视频播放速度，不改网页内容。
   Future<void> _applyPageTools(int navigation) async {
     // 导航已换代或页面没有有效网页时不注入，避免脚本落错页面。
     if (!mounted || navigation != _navigationId || !_ready || !_hasPage) {
       return;
     }
-    try { // 个别站点禁止脚本时静默忽略，不影响原网页浏览
+    try {
+      // 个别站点禁止脚本时静默忽略，不影响原网页浏览
       await _controller.runJavaScript(buildBrowserToolsScript(_tools));
     } catch (_) {
       // 个别站点禁止脚本时只影响增强样式，保持原网页可浏览，不弹出错误。
@@ -2653,7 +2739,8 @@ class _BrowserPageState extends BrowserTabState {
     String text = raw is String ? raw : raw?.toString() ?? '';
     // 形如 "\"...\"" 的 JSON 字符串先解一层，失败则保留原文。
     if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-      try { // JSON 解析失败时保留原字符串，不丢源码内容
+      try {
+        // JSON 解析失败时保留原字符串，不丢源码内容
         final Object? decoded = jsonDecode(text);
         // 只接受解码后仍是字符串的值，其他 JSON 值保留原始文本。
         if (decoded is String) text = decoded;
@@ -2668,7 +2755,8 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _viewSource() async {
     // 页面未就绪或正在加载时没有完整 DOM 可取。
     if (!_ready || !_hasPage || _loading) return;
-    try { // 脚本被拒绝或页面失效时只提示失败，不改动原网页
+    try {
+      // 脚本被拒绝或页面失效时只提示失败，不改动原网页
       final Object? raw = await _controller.runJavaScriptReturningResult(
         'document.documentElement.outerHTML',
       );
@@ -2679,11 +2767,8 @@ class _BrowserPageState extends BrowserTabState {
       final String url = _currentUrl;
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => BrowserSourcePage(
-            title: title,
-            url: url,
-            source: source,
-          ),
+          builder: (_) =>
+              BrowserSourcePage(title: title, url: url, source: source),
         ),
       );
     } catch (error) {
@@ -2695,7 +2780,11 @@ class _BrowserPageState extends BrowserTabState {
   /// JS 通道回调：收到选中文字后弹出搜索/复制/存笔记菜单。
   void _receiveSelectedText(String message) {
     // 标签不在前台、正在加载或已有菜单打开时不重复弹出。
-    if (!mounted || !_ready || !_routeCurrent || _loading || _selectionSheetOpen) {
+    if (!mounted ||
+        !_ready ||
+        !_routeCurrent ||
+        _loading ||
+        _selectionSheetOpen) {
       return;
     }
     final String text = message.trim();
@@ -2709,7 +2798,8 @@ class _BrowserPageState extends BrowserTabState {
     // 同一时间只允许一个划词菜单，避免消息密集时叠加多个弹层。
     if (_selectionSheetOpen) return;
     _selectionSheetOpen = true;
-    try { // 菜单或动作失败时只提示，不改变网页或选中文字
+    try {
+      // 菜单或动作失败时只提示，不改变网页或选中文字
       final String? action = await showModalBottomSheet<String>(
         context: context,
         builder: (BuildContext sheetContext) => SafeArea(
@@ -2729,7 +2819,9 @@ class _BrowserPageState extends BrowserTabState {
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.search),
-                title: Text('用 ${_tools.activeCustomEngine?.name ?? searchEngineLabel(_engine)} 搜索'),
+                title: Text(
+                  '用 ${_tools.activeCustomEngine?.name ?? searchEngineLabel(_engine)} 搜索',
+                ),
                 onTap: () => Navigator.of(sheetContext).pop('search'),
               ),
               ListTile(
@@ -2753,12 +2845,12 @@ class _BrowserPageState extends BrowserTabState {
         final Uri? uri = _searchUriFor(text);
         // 选中的自定义模板失效时回退内置引擎搜索。
         if (uri != null) await _load(uri);
-      // 选择「复制」：把选中文字写入系统剪贴板。
+        // 选择「复制」：把选中文字写入系统剪贴板。
       } else if (action == 'copy') {
         await Clipboard.setData(ClipboardData(text: text));
         // 异步写入期间页面可能已关闭，此时不再提示。
         if (mounted) _showMessage('已复制选中文字');
-      // 选择「存进笔记」：调用笔记仓库新建一篇正文为选中文字的笔记。
+        // 选择「存进笔记」：调用笔记仓库新建一篇正文为选中文字的笔记。
       } else if (action == 'note') {
         await NotesRepository.create(text);
         // 写入期间页面可能已关闭，此时不再提示。
@@ -2854,7 +2946,8 @@ class _BrowserPageState extends BrowserTabState {
     final String sharedTarget = isBrowserLocalHtmlUrl(url)
         ? '${_displayAddress(url)}（保存在设备上）'
         : url;
-    try { // 分享失败只提示，不改当前网页或剪贴板
+    try {
+      // 分享失败只提示，不改当前网页或剪贴板
       final bool shared = await bridge.shareText(
         '${title.isEmpty ? '网页' : title}\n$sharedTarget',
       );
@@ -2872,13 +2965,16 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _sniffVideos() async {
     // 页面没有完成加载时 DOM 与资源列表不完整，不做嗅探。
     if (!_ready || !_hasPage || _loading) return;
-    try { // 站点 CSP 可能禁止注入脚本，只提示找不到而不影响网页
+    try {
+      // 站点 CSP 可能禁止注入脚本，只提示找不到而不影响网页
       final Object? raw = await _controller.runJavaScriptReturningResult(
         buildBrowserVideoSniffScript(),
       );
       // 读取期间页面可能已关闭，此时不再弹出列表。
       if (!mounted) return;
-      final List<String> urls = parseBrowserVideoSniffResult(_decodeJsText(raw));
+      final List<String> urls = parseBrowserVideoSniffResult(
+        _decodeJsText(raw),
+      );
       // 没有找到地址时给出明确提示，不弹出空列表。
       if (urls.isEmpty) {
         _showMessage('没有在当前页面找到可直接下载的视频地址（仅支持已加载的 http/https 视频）');
@@ -2903,16 +2999,17 @@ class _BrowserPageState extends BrowserTabState {
                   shrinkWrap: true,
                   itemCount: urls.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (BuildContext itemContext, int index) => ListTile(
-                    title: Text('视频 ${index + 1}'),
-                    subtitle: Text(
-                      urls[index],
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: const Icon(Icons.download_outlined),
-                    onTap: () => Navigator.of(itemContext).pop(urls[index]),
-                  ),
+                  itemBuilder: (BuildContext itemContext, int index) =>
+                      ListTile(
+                        title: Text('视频 ${index + 1}'),
+                        subtitle: Text(
+                          urls[index],
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.download_outlined),
+                        onTap: () => Navigator.of(itemContext).pop(urls[index]),
+                      ),
                 ),
               ),
               const Padding(
@@ -2939,7 +3036,8 @@ class _BrowserPageState extends BrowserTabState {
   Future<void> _startColorPick() async {
     // 页面未就绪时无法注入取色监听。
     if (!_ready || !_hasPage || _loading) return;
-    try { // 站点禁用脚本时只提示失败，不改变网页
+    try {
+      // 站点禁用脚本时只提示失败，不改变网页
       await _controller.runJavaScript(buildBrowserColorPickScript());
       // 注入期间页面可能已关闭，此时不再更新状态或提示。
       if (!mounted) return;
@@ -2959,12 +3057,14 @@ class _BrowserPageState extends BrowserTabState {
     // 标签不在前台或页面已销毁时丢弃回传，不弹无主面板。
     if (!mounted || !_routeCurrent) return;
     final BrowserPickedColor? picked;
-    try { // JSON 解析失败时复位取色状态，不显示损坏数据
+    try {
+      // JSON 解析失败时复位取色状态，不显示损坏数据
       final Object? decoded = jsonDecode(message);
       // 只有对象映射才可还原取色数据，异常消息直接忽略。
       if (decoded is! Map) return;
       picked = BrowserPickedColor.fromJson(<String, Object?>{
-        for (final MapEntry<Object?, Object?> item in decoded.entries) // 逐项转为字符串键映射
+        for (final MapEntry<Object?, Object?> item
+            in decoded.entries) // 逐项转为字符串键映射
           if (item.key is String) item.key as String: item.value, // 非字符串键忽略
       });
     } catch (_) {
@@ -2989,10 +3089,13 @@ class _BrowserPageState extends BrowserTabState {
   }
 
   /// 展示用户取到的元素颜色：背景、文字、边框三行，每行可复制十六进制值。
-  Future<void> _showPickedColor(BrowserPickedColor color) => showModalBottomSheet<void>(
+  Future<void> _showPickedColor(
+    BrowserPickedColor color,
+  ) => showModalBottomSheet<void>(
     context: context,
     builder: (BuildContext sheetContext) {
       final ThemeData theme = Theme.of(sheetContext);
+
       /// 构建一行颜色：色块 + 中文名 + CSS 原值与十六进制 + 复制按钮。
       Widget row(String label, String css, String hex) {
         final Color? swatch = _parseHexColor(hex);
@@ -3013,17 +3116,22 @@ class _BrowserPageState extends BrowserTabState {
             tooltip: '复制$label',
             icon: const Icon(Icons.copy, size: 20),
             onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: hex.isEmpty ? css : hex));
+              await Clipboard.setData(
+                ClipboardData(text: hex.isEmpty ? css : hex),
+              );
               // 异步写入期间面板可能已关闭，此时只写剪贴板不提示。
               if (sheetContext.mounted) {
                 ScaffoldMessenger.of(sheetContext).showSnackBar(
-                  SnackBar(content: Text('已复制$label ${hex.isEmpty ? css : hex}')),
+                  SnackBar(
+                    content: Text('已复制$label ${hex.isEmpty ? css : hex}'),
+                  ),
                 );
               }
             },
           ),
         );
       }
+
       return SafeArea(
         child: SingleChildScrollView(
           child: Column(
@@ -3125,6 +3233,9 @@ class _BrowserPageState extends BrowserTabState {
         case 'tools':
           // 设置只在此入口打开，关闭菜单后由弹窗决定是否保存。
           unawaited(_openTools());
+        // 菜单显示设置：固定入口不受隐藏配置影响，保证用户随时能改回。
+        case 'menuVisibility':
+          unawaited(_openMenuVisibility());
         // 查看源码：读取当前渲染后的 DOM 文本，只读展示。
         case 'source':
           // 源码读取要求页面已加载完成。
@@ -3150,118 +3261,155 @@ class _BrowserPageState extends BrowserTabState {
           unawaited(_translatePage());
       }
     },
-    itemBuilder: (_) => <PopupMenuEntry<String>>[
-      PopupMenuItem<String>(
-        value: 'newTab',
-        enabled: !widget.workspaceBusy,
-        child: const Text('新建标签'),
-      ),
-      PopupMenuItem<String>(
-        value: 'closedTabs',
-        enabled: !widget.workspaceBusy,
-        child: const Text('最近关闭页'),
-      ),
-      const PopupMenuDivider(),
-      // 菜单名直接标出这里含自定义脚本入口，用户不用再猜脚本在哪。
-      const PopupMenuItem<String>(value: 'bookmarks', child: Text('收藏-js脚本')),
-      const PopupMenuItem<String>(value: 'history', child: Text('历史记录')),
-      const PopupMenuItem<String>(value: 'folders', child: Text('文件夹')),
-      const PopupMenuItem<String>(value: 'downloads', child: Text('下载清单')),
-      const PopupMenuDivider(),
-      PopupMenuItem<String>(
-        value: 'find',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('页内查找'),
-      ),
-      PopupMenuItem<String>(
-        value: 'copy',
-        enabled: _hasPage,
-        child: const Text('复制当前链接'),
-      ),
-      PopupMenuItem<String>(
-        value: 'external',
-        enabled: _ready && _hasPage,
-        child: const Text('手动用系统浏览器打开'),
-      ),
-      PopupMenuItem<String>(
-        value: 'fullscreen',
-        enabled: _ready && _hasPage,
-        child: const Text('整页横屏全屏'),
-      ),
-      // 长文阅读只抽取当前页的静态正文，不改原网页与脚本规则。
-      PopupMenuItem<String>(
-        value: 'reader',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('长文阅读模式'),
-      ),
-      PopupMenuItem<String>(
-        value: 'offline',
-        enabled: !_offlineLibraryOpen,
-        child: const Text('离线长文'),
-      ),
-      const PopupMenuDivider(),
-      // 增强工具：桌面版、无图、字号、暗色、倍速与搜索引擎统一在一个设置面板。
-      PopupMenuItem<String>(
-        value: 'tools',
-        enabled: _ready,
-        child: const Text('网页工具与搜索引擎…'),
-      ),
-      // 查看渲染后的页面源码，只读、不执行源码。
-      PopupMenuItem<String>(
-        value: 'source',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('查看网页源码'),
-      ),
-      // 网页其他动作：系统分享、视频地址嗅探、取色，都要求页面已加载完成。
-      PopupMenuItem<String>(
-        value: 'share',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('分享到其他 App'),
-      ),
-      PopupMenuItem<String>(
-        value: 'longScreenshot',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('网页长截图：整页存成一张长图'),
-      ),
-      PopupMenuItem<String>(
-        value: 'videos',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('视频嗅探：找本页视频地址'),
-      ),
-      PopupMenuItem<String>(
-        value: 'colorPick',
-        enabled: _ready && _hasPage && !_loading,
-        child: Text(_colorPicking ? '网页取色中…（请长按页面元素）' : '网页取色：长按页面元素'),
-      ),
-      PopupMenuItem<String>(
-        value: 'translate',
-        enabled: _ready && _hasPage && !_loading,
-        child: const Text('网页翻译（中文，Google 翻译代理）'),
-      ),
-      const PopupMenuDivider(),
-      // 屏蔽 = 隐藏广告区块，不是拦截请求；文案写给不看「元素」的人。
-      PopupMenuItem<String>(
-        value: 'blockPick',
-        // 选择模式进行中时，退出由下方常驻按钮负责，菜单项本身不可重复进入。
-        enabled: _ready && _hasPage && !_loading && !_blockPicking,
-        child: const Text('屏蔽广告：点选要隐藏的区块'),
-      ),
-      PopupMenuItem<String>(
-        value: 'blockUndo',
-        enabled: _ready && _hasPage && _blockSelectors.isNotEmpty,
-        child: Text(
-          _blockSelectors.isEmpty
-              ? '本站暂无屏蔽规则'
-              : '撤销上一条屏蔽（本站还剩 ${_blockSelectors.length} 条）',
-        ),
-      ),
-      // 规则仓库：按站点查看、勾选导出、导入合并、单站删除都在里面。
-      const PopupMenuItem<String>(
-        value: 'blockRules',
-        child: Text('屏蔽规则仓库（查看/导入/导出）'),
-      ),
-    ],
+    itemBuilder: (_) => _buildMenuItems(),
   );
+
+  /// 按用户保存的隐藏清单过滤菜单，并只在非空分组之间补分隔线，末尾固定保留显示设置入口。
+  List<PopupMenuEntry<String>> _buildMenuItems() {
+    // 共享内存缓存每次打开菜单实时读取，多标签间无需重建页面即可同步。
+    final Set<String> hidden = MenuVisibilityStore.instance.hiddenFor(
+      'browser',
+    );
+    // 原菜单的五个视觉分组；空分组不输出，避免出现连续或首尾多余分隔线。
+    final List<List<PopupMenuItem<String>>>
+    groups = <List<PopupMenuItem<String>>>[
+      <PopupMenuItem<String>>[
+        PopupMenuItem<String>(
+          value: 'newTab',
+          enabled: !widget.workspaceBusy,
+          child: const Text('新建标签'),
+        ),
+        PopupMenuItem<String>(
+          value: 'closedTabs',
+          enabled: !widget.workspaceBusy,
+          child: const Text('最近关闭页'),
+        ),
+      ],
+      <PopupMenuItem<String>>[
+        // 菜单名直接标出这里含自定义脚本入口，用户不用再猜脚本在哪。
+        const PopupMenuItem<String>(value: 'bookmarks', child: Text('收藏-js脚本')),
+        const PopupMenuItem<String>(value: 'history', child: Text('历史记录')),
+        const PopupMenuItem<String>(value: 'folders', child: Text('文件夹')),
+        const PopupMenuItem<String>(value: 'downloads', child: Text('下载清单')),
+      ],
+      <PopupMenuItem<String>>[
+        PopupMenuItem<String>(
+          value: 'find',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('页内查找'),
+        ),
+        PopupMenuItem<String>(
+          value: 'copy',
+          enabled: _hasPage,
+          child: const Text('复制当前链接'),
+        ),
+        PopupMenuItem<String>(
+          value: 'external',
+          enabled: _ready && _hasPage,
+          child: const Text('手动用系统浏览器打开'),
+        ),
+        PopupMenuItem<String>(
+          value: 'fullscreen',
+          enabled: _ready && _hasPage,
+          child: const Text('整页横屏全屏'),
+        ),
+        // 长文阅读只抽取当前页的静态正文，不改原网页与脚本规则。
+        PopupMenuItem<String>(
+          value: 'reader',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('长文阅读模式'),
+        ),
+        PopupMenuItem<String>(
+          value: 'offline',
+          enabled: !_offlineLibraryOpen,
+          child: const Text('离线长文'),
+        ),
+      ],
+      <PopupMenuItem<String>>[
+        // 增强工具：桌面版、无图、字号、暗色、倍速与搜索引擎统一在一个设置面板。
+        PopupMenuItem<String>(
+          value: 'tools',
+          enabled: _ready,
+          child: const Text('网页工具与搜索引擎…'),
+        ),
+        // 查看渲染后的页面源码，只读、不执行源码。
+        PopupMenuItem<String>(
+          value: 'source',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('查看网页源码'),
+        ),
+        // 网页其他动作：系统分享、视频地址嗅探、取色，都要求页面已加载完成。
+        PopupMenuItem<String>(
+          value: 'share',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('分享到其他 App'),
+        ),
+        PopupMenuItem<String>(
+          value: 'longScreenshot',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('网页长截图：整页存成一张长图'),
+        ),
+        PopupMenuItem<String>(
+          value: 'videos',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('视频嗅探：找本页视频地址'),
+        ),
+        PopupMenuItem<String>(
+          value: 'colorPick',
+          enabled: _ready && _hasPage && !_loading,
+          child: Text(_colorPicking ? '网页取色中…（请长按页面元素）' : '网页取色：长按页面元素'),
+        ),
+        PopupMenuItem<String>(
+          value: 'translate',
+          enabled: _ready && _hasPage && !_loading,
+          child: const Text('网页翻译（中文，Google 翻译代理）'),
+        ),
+      ],
+      <PopupMenuItem<String>>[
+        // 屏蔽 = 隐藏广告区块，不是拦截请求；文案写给不看「元素」的人。
+        PopupMenuItem<String>(
+          value: 'blockPick',
+          // 选择模式进行中时，退出由下方常驻按钮负责，菜单项本身不可重复进入。
+          enabled: _ready && _hasPage && !_loading && !_blockPicking,
+          child: const Text('屏蔽广告：点选要隐藏的区块'),
+        ),
+        PopupMenuItem<String>(
+          value: 'blockUndo',
+          enabled: _ready && _hasPage && _blockSelectors.isNotEmpty,
+          child: Text(
+            _blockSelectors.isEmpty
+                ? '本站暂无屏蔽规则'
+                : '撤销上一条屏蔽（本站还剩 ${_blockSelectors.length} 条）',
+          ),
+        ),
+        // 规则仓库：按站点查看、勾选导出、导入合并、单站删除都在里面。
+        const PopupMenuItem<String>(
+          value: 'blockRules',
+          child: Text('屏蔽规则仓库（查看/导入/导出）'),
+        ),
+      ],
+    ];
+    final List<PopupMenuEntry<String>> entries = <PopupMenuEntry<String>>[];
+    // 逐组剔除隐藏项，仅把仍有可见项的分组拼入菜单并在组间加分隔线。
+    for (final List<PopupMenuItem<String>> group in groups) {
+      final List<PopupMenuItem<String>> visible = <PopupMenuItem<String>>[
+        for (final PopupMenuItem<String> item in group)
+          if (!hidden.contains(item.value)) item,
+      ];
+      if (visible.isEmpty) continue;
+      if (entries.isNotEmpty) entries.add(const PopupMenuDivider());
+      entries.addAll(visible);
+    }
+    // 固定设置入口始终位于末尾，即使用户隐藏了全部 22 个功能项也不会把自己锁在外面。
+    if (entries.isNotEmpty) entries.add(const PopupMenuDivider());
+    entries.add(
+      const PopupMenuItem<String>(
+        value: 'menuVisibility',
+        child: Text('菜单显示设置…'),
+      ),
+    );
+    return entries;
+  }
 
   /// 统一的浏览器内提示：短、小字号，可选带「复制链接」动作。
   ///

@@ -15,6 +15,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 import 'ledger_accounts_view.dart';
 import 'ledger_calendar_page.dart';
 import 'ledger_budget_view.dart';
@@ -40,11 +42,27 @@ import 'ledger_templates_page.dart';
 import 'ledger_saved_filters.dart';
 import 'ledger_saved_filter_domain.dart';
 
+// 记账主页「更多记账工具」菜单可隐藏的项目；底部固定设置入口不在其中。
+const List<MenuVisibilityOption> _ledgerMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'plans', label: '存钱计划 / 分期还款'),
+      MenuVisibilityOption(key: 'aa', label: 'AA 分摊'),
+      MenuVisibilityOption(key: 'debts', label: '借入借出 / 报销登记'),
+      MenuVisibilityOption(key: 'credit_cards', label: '信用卡'),
+      MenuVisibilityOption(key: 'jobs', label: '求职进度'),
+      MenuVisibilityOption(key: 'screenshot', label: '截图识别记账'),
+      MenuVisibilityOption(key: 'month_start', label: '账期起始日'),
+    ];
+
 // #region 页面与快照
 /// 记账模块唯一主入口；数据和导航均留在本模块，不改变工具箱的其他功能。
 class LedgerPage extends StatefulWidget {
   /// 保留无业务参数的主页入口，账户与筛选状态全部由模块内部持有。
-  const LedgerPage({super.key, this.openExpenseOnReady = false, this.initialMonth});
+  const LedgerPage({
+    super.key,
+    this.openExpenseOnReady = false,
+    this.initialMonth,
+  });
 
   /// 首页快捷动作带入：快照就绪后直接打开支出表单。
   final bool openExpenseOnReady;
@@ -106,12 +124,41 @@ class _LedgerPageState extends State<LedgerPage> {
   void initState() {
     super.initState();
     // 搜索带入月份格式正确时定位到该月，否则维持原来的当前自然月。
-    _month = widget.initialMonth != null &&
+    _month =
+        widget.initialMonth != null &&
             RegExp(r'^\d{4}-\d{2}$').hasMatch(widget.initialMonth!)
         ? widget.initialMonth!
         : monthKey(DateTime.now());
     // 先读账期偏好再刷新，避免第一屏用自然月、随后又跳成自定义账期。
     unawaited(_loadMonthStartDay().then((_) => _reload()));
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置，完成后刷新页面以便菜单直接读到最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开记账菜单显示设置并保存；只改菜单显示，不改动账目或工具数据。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '记账菜单显示设置',
+      options: _ledgerMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ledger').toList(),
+    );
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('ledger', hidden);
+      if (!mounted) return;
+      setState(() {});
+      _showMessage('菜单显示设置已保存');
+    } catch (error) {
+      if (mounted) _showMessage('保存菜单显示设置失败：$error');
+    }
   }
 
   /// 销毁时作废在途读取并释放搜索控制器。
@@ -166,8 +213,10 @@ class _LedgerPageState extends State<LedgerPage> {
     try {
       // 自选范围优先，否则普通入口只取当前月；报表和余额由仓库另附全历史聚合。
       // 账期窗口按自定义月起始日计算；自然月时与原来完全一致。
-      final ({String start, String end}) cycle =
-          ledgerCycleRange(_month, _monthStartDay);
+      final ({String start, String end}) cycle = ledgerCycleRange(
+        _month,
+        _monthStartDay,
+      );
       final LedgerSnapshot snapshot = await LedgerRepository.loadWindow(
         from: _dateRange != null
             ? ledgerDateKey(_dateRange!.start)
@@ -218,7 +267,9 @@ class _LedgerPageState extends State<LedgerPage> {
       final int? day = await LedgerRepository.readMonthStartDay();
       // 读取期间页面可能已关闭，此时不再更新 State。
       if (!mounted) return;
-      setState(() => _monthStartDay = normalizeMonthStartDay(day)); // 发布账期偏好并刷新界面
+      setState(
+        () => _monthStartDay = normalizeMonthStartDay(day),
+      ); // 发布账期偏好并刷新界面
     } catch (_) {
       // 偏好损坏时保持自然月，不影响账本读取。
     }
@@ -237,7 +288,9 @@ class _LedgerPageState extends State<LedgerPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              const Text('选「1」为自然月（每月 1 日到月末）；选发工资那天则按自定义账期统计，例如 25 日发工资，2/25~3/24 算一个月。'),
+              const Text(
+                '选「1」为自然月（每月 1 日到月末）；选发工资那天则按自定义账期统计，例如 25 日发工资，2/25~3/24 算一个月。',
+              ),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -265,7 +318,8 @@ class _LedgerPageState extends State<LedgerPage> {
     );
     // 用户取消时不修改偏好。
     if (picked == null || !mounted) return;
-    try { // 偏好保存失败时提示原因，保持原账期
+    try {
+      // 偏好保存失败时提示原因，保持原账期
       await LedgerRepository.saveMonthStartDay(picked);
       if (!mounted) return; // 保存期间页面已关闭，不再刷新账期
       setState(() => _monthStartDay = normalizeMonthStartDay(picked));
@@ -357,7 +411,8 @@ class _LedgerPageState extends State<LedgerPage> {
     final LedgerSnapshot snapshot = _snapshot!;
     setState(() => _editorOpen = true); // 打开表单期间锁住快捷写入
     String? date;
-    try { // 打开表单失败不影响账本
+    try {
+      // 打开表单失败不影响账本
       date = await showLedgerEntryEditor(
         context: context,
         snapshot: snapshot,
@@ -366,7 +421,8 @@ class _LedgerPageState extends State<LedgerPage> {
         // 新建时默认落在当前选中的账本；查看全部账本时用默认账本。
         bookId: _bookId ?? 1,
       );
-    } catch (error) { // 表单异常只提示原因
+    } catch (error) {
+      // 表单异常只提示原因
       if (mounted) _showMessage('无法打开记账表单：$error'); // 异常时提示无法打开表单
     } finally {
       if (mounted) setState(() => _editorOpen = false); // 离开表单后释放写入锁
@@ -875,88 +931,108 @@ class _LedgerPageState extends State<LedgerPage> {
             // 菜单只负责打开对应工具页面，不直接修改任何账目。
             if (action == 'plans') {
               Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const LedgerPlansPage()),
+                MaterialPageRoute<void>(
+                  builder: (_) => const LedgerPlansPage(),
+                ),
               );
-            } else if (action == 'aa') { // 选择 AA 分摊时打开独立计算页
+            } else if (action == 'aa') {
+              // 选择 AA 分摊时打开独立计算页
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(builder: (_) => const LedgerAaPage()),
               );
-            } else if (action == 'debts') { // 借入借出/报销登记独立页，不写流水账户预算
+            } else if (action == 'debts') {
+              // 借入借出/报销登记独立页，不写流水账户预算
               Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const LedgerDebtsPage()),
+                MaterialPageRoute<void>(
+                  builder: (_) => const LedgerDebtsPage(),
+                ),
               );
-            } else if (action == 'credit_cards') { // 信用卡登记独立页，不写流水不自动扣款
+            } else if (action == 'credit_cards') {
+              // 信用卡登记独立页，不写流水不自动扣款
               Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(builder: (_) => const LedgerCreditCardsPage()),
+                MaterialPageRoute<void>(
+                  builder: (_) => const LedgerCreditCardsPage(),
+                ),
               );
-            } else if (action == 'jobs') { // 求职进度独立页，阶段与复盘由用户维护
+            } else if (action == 'jobs') {
+              // 求职进度独立页，阶段与复盘由用户维护
               Navigator.of(context).push<void>(
                 MaterialPageRoute<void>(builder: (_) => const LedgerJobsPage()),
               );
-            } else if (action == 'screenshot') { // 截图识别：本地 OCR 后预填收支表单
+            } else if (action == 'screenshot') {
+              // 截图识别：本地 OCR 后预填收支表单
               unawaited(_screenshotEntry());
-            } else if (action == 'month_start') { // 账期起始日偏好，只影响流水窗口统计
+            } else if (action == 'month_start') {
+              // 账期起始日偏好，只影响流水窗口统计
               unawaited(_editMonthStartDay());
+            } else if (action == 'menuVisibility') {
+              // 固定恢复入口：打开菜单显示设置弹窗。
+              unawaited(_openMenuVisibility());
             }
           },
-          itemBuilder: (_) => const <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(
-              value: 'plans',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.savings_outlined),
-                title: Text('存钱计划 / 分期还款'),
+          itemBuilder: (_) => buildConfigurableMenuItems<String>(
+            hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ledger'),
+            keyOf: (String value) => value,
+            settingsValue: 'menuVisibility',
+            entries: const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'plans',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.savings_outlined),
+                  title: Text('存钱计划 / 分期还款'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'aa',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.groups_outlined),
-                title: Text('AA 分摊'),
+              PopupMenuItem<String>(
+                value: 'aa',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.groups_outlined),
+                  title: Text('AA 分摊'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'debts',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.handshake_outlined),
-                title: Text('借入借出 / 报销登记'),
+              PopupMenuItem<String>(
+                value: 'debts',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.handshake_outlined),
+                  title: Text('借入借出 / 报销登记'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'credit_cards',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.credit_card_outlined),
-                title: Text('信用卡'),
+              PopupMenuItem<String>(
+                value: 'credit_cards',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.credit_card_outlined),
+                  title: Text('信用卡'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'jobs',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.work_outline),
-                title: Text('求职进度'),
+              PopupMenuItem<String>(
+                value: 'jobs',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.work_outline),
+                  title: Text('求职进度'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'screenshot',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.photo_camera_back_outlined),
-                title: Text('截图识别记账（选支付截图自动填金额时间）'),
+              PopupMenuItem<String>(
+                value: 'screenshot',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.photo_camera_back_outlined),
+                  title: Text('截图识别记账（选支付截图自动填金额时间）'),
+                ),
               ),
-            ),
-            PopupMenuItem<String>(
-              value: 'month_start',
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.event_outlined),
-                title: Text('账期起始日（按发工资日算月）'),
+              PopupMenuItem<String>(
+                value: 'month_start',
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.event_outlined),
+                  title: Text('账期起始日（按发工资日算月）'),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         IconButton(
           tooltip: '刷新数据',
@@ -1098,7 +1174,8 @@ class _LedgerPageState extends State<LedgerPage> {
       // 用户显式选了范围：直接用它，两端都包含。
       from = ledgerDateKey(_dateRange!.start);
       to = ledgerDateKey(_dateRange!.end);
-    } else if (!_allDates) { // 未勾选全部日期时按当前月窗口
+    } else if (!_allDates) {
+      // 未勾选全部日期时按当前月窗口
       // 默认范围 = 当前月：从 1 号到下个月第 0 天（即本月最后一天）。
       from = '$_month-01';
       final int year = int.parse(_month.substring(0, 4));
@@ -1123,7 +1200,8 @@ class _LedgerPageState extends State<LedgerPage> {
     final int? id = _bookId;
     // 未选账本时显示合并视图的名称。
     if (id == null) return '全部账本';
-    for (final LedgerBook book in snapshot.books) { // 逐个账本查找显示名
+    for (final LedgerBook book in snapshot.books) {
+      // 逐个账本查找显示名
       if (book.id == id) return book.name; // 命中即返回该账本名称
     }
     // 快照里找不到该账本（已删除）时回到合并视图文案。
@@ -1190,7 +1268,8 @@ class _LedgerPageState extends State<LedgerPage> {
     if (_refreshing || _snapshot == null) return;
     // 打开期间锁住其它写入入口，避免识别途中被别的操作改掉快照。
     setState(() => _editorOpen = true);
-    try { // 识别与表单提交失败只提示原因，账本内容保持不变
+    try {
+      // 识别与表单提交失败只提示原因，账本内容保持不变
       final String? date = await showLedgerScreenshotEntry(
         context,
         snapshot: _snapshot!,
@@ -1507,7 +1586,8 @@ class _LedgerPageState extends State<LedgerPage> {
                         ),
                         trailing: TextButton(
                           // 点击展开后恢复完整月度总览卡片。
-                          onPressed: () => setState(() => _overviewCollapsed = false),
+                          onPressed: () =>
+                              setState(() => _overviewCollapsed = false),
                           child: const Text('展开'),
                         ),
                       ),
@@ -1530,7 +1610,8 @@ class _LedgerPageState extends State<LedgerPage> {
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
                         // 点击收起只折叠总览显示，不修改任何账目或筛选条件。
-                        onPressed: () => setState(() => _overviewCollapsed = true),
+                        onPressed: () =>
+                            setState(() => _overviewCollapsed = true),
                         icon: const Icon(Icons.expand_less, size: 18),
                         label: const Text('收起月度总览'),
                       ),
@@ -1640,7 +1721,10 @@ class _LedgerPageState extends State<LedgerPage> {
                       ),
                       // 账本管理入口：新建、重命名与删除账本。
                       ActionChip(
-                        avatar: const Icon(Icons.settings_input_component, size: 18),
+                        avatar: const Icon(
+                          Icons.settings_input_component,
+                          size: 18,
+                        ),
                         label: const Text('管理账本'),
                         onPressed: _manageBooks,
                       ),
@@ -2236,7 +2320,9 @@ class _TimelineTile extends StatelessWidget {
                       ),
                     ],
                     // 记录过原价且高于实付时显示原价与优惠金额，便于核对满减/券后价；不改统计口径。
-                    if (entry != null && entry.originalCents != null && entry.discountCents != null) ...<Widget>[
+                    if (entry != null &&
+                        entry.originalCents != null &&
+                        entry.discountCents != null) ...<Widget>[
                       const SizedBox(height: 3),
                       Text(
                         '原价 ¥${centsToDisplay(entry.originalCents!)} · 优惠 ¥${centsToDisplay(entry.discountCents!)}',

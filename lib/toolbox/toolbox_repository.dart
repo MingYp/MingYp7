@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
-// 职责：应用壳设置的私有 SQLite 读写，不接入任何功能业务数据库。
-// 对外入口：ToolboxRepository.read / save。
+// 职责：应用壳设置的私有 SQLite 读写，以及各工具菜单显示隐藏配置的独立行读写。
+// 对外入口：ToolboxRepository.read / save / readMenuVisibility / saveMenuHidden。
 // 取舍：借用已有 sqflite 依赖做事务持久化，避免手工覆盖 JSON 文件留下半写状态。
 // ─────────────────────────────────────────────────────────────
 
@@ -70,5 +70,76 @@ class ToolboxRepository {
       'id': 1,
       'payload': jsonEncode(preferences.toJson()),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  // 菜单隐藏配置独占 id=2 行，与壳设置快照 id=1 完全分开，既不升级 toolbox.db v1，
+  // 也不会被 ToolboxController 的串行快照覆盖。
+  static const int _menuVisibilityRowId = 2;
+
+  /// 读取所有工具作用域的隐藏菜单键；无记录返回空表，结构异常的单个作用域跳过。
+  static Future<Map<String, List<String>>> readMenuVisibility() async {
+    final Database db = await _open();
+    final List<Map<String, Object?>> rows = await db.query(
+      'preferences',
+      columns: <String>['payload'],
+      where: 'id = ?',
+      whereArgs: <Object?>[_menuVisibilityRowId],
+      limit: 1,
+    );
+    // 首次使用尚未写入该行，直接返回空映射表示全部菜单显示。
+    if (rows.isEmpty) return <String, List<String>>{};
+    final Object? decoded = jsonDecode(rows.single['payload'] as String);
+    if (decoded is! Map) return <String, List<String>>{};
+    final Map<String, List<String>> result = <String, List<String>>{};
+    // 只接受「字符串作用域 -> 字符串键列表」的合法条目，损坏条目不影响其他作用域。
+    for (final MapEntry<Object?, Object?> entry in decoded.entries) {
+      if (entry.key is! String || entry.value is! List) continue;
+      result[entry.key! as String] = <String>[
+        for (final Object? item in entry.value! as List)
+          if (item is String) item,
+      ];
+    }
+    return result;
+  }
+
+  /// 在单个事务内合并写入某个工具的隐藏键；空列表时删除该键以恢复全部显示。
+  static Future<void> saveMenuHidden(String scope, List<String> hidden) async {
+    final Database db = await _open();
+    // 事务内读改写避免两个不同工具同时保存时互相覆盖对方的键。
+    await db.transaction((Transaction txn) async {
+      final List<Map<String, Object?>> rows = await txn.query(
+        'preferences',
+        columns: <String>['payload'],
+        where: 'id = ?',
+        whereArgs: <Object?>[_menuVisibilityRowId],
+        limit: 1,
+      );
+      final Map<String, List<String>> next = <String, List<String>>{};
+      if (rows.isNotEmpty) {
+        try {
+          final Object? decoded = jsonDecode(rows.single['payload'] as String);
+          if (decoded is Map) {
+            for (final MapEntry<Object?, Object?> entry in decoded.entries) {
+              if (entry.key is! String || entry.value is! List) continue;
+              next[entry.key! as String] = <String>[
+                for (final Object? item in entry.value! as List)
+                  if (item is String) item,
+              ];
+            }
+          }
+        } on FormatException {
+          // 旧内容损坏时仅重建本次可修复的新映射，事务仍会原子提交。
+        }
+      }
+      if (hidden.isEmpty) {
+        next.remove(scope);
+      } else {
+        next[scope] = List<String>.unmodifiable(<String>{...hidden});
+      }
+      await txn.insert('preferences', <String, Object?>{
+        'id': _menuVisibilityRowId,
+        'payload': jsonEncode(next),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
   }
 }

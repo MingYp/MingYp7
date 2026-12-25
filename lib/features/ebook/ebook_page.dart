@@ -13,6 +13,8 @@ import 'package:flutter/material.dart';
 import '../../theme/app_widgets.dart';
 import '../../theme/app_empty_state.dart';
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 import 'ebook_features.dart';
 import 'ebook_models.dart';
 import 'ebook_navigation_pages.dart';
@@ -23,6 +25,14 @@ import 'ebook_speech_client.dart';
 import 'ebook_annotations_library_page.dart';
 import 'ebook_cover.dart';
 import 'ebook_pdf_page.dart';
+
+// 阅读主页「管理分组」菜单按功能类别开关；改名/解散按类别控制所有分组行。
+const List<MenuVisibilityOption> _ebookGroupMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'new', label: '新建分组'),
+      MenuVisibilityOption(key: 'rename', label: '各分组「改名」入口'),
+      MenuVisibilityOption(key: 'delete', label: '各分组「解散」入口'),
+    ];
 
 /// 书架入口；界面不重复解析文件，允许同一本文件导入多个独立副本。
 class EbookPage extends StatefulWidget {
@@ -74,6 +84,34 @@ class _EbookPageState extends State<EbookPage> {
   void initState() {
     super.initState();
     unawaited(_reload());
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置，完成后刷新以便分组菜单使用最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开阅读分组菜单显示设置并保存；只改菜单项显隐，不改分组数据。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '阅读分组菜单显示设置',
+      options: _ebookGroupMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ebook').toList(),
+    );
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('ebook', hidden);
+      if (!mounted) return;
+      setState(() {});
+      _message('菜单显示设置已保存');
+    } catch (error) {
+      if (mounted) _message('保存菜单显示设置失败：$error');
+    }
   }
 
   /// 读取续读元数据，不为书架解析整本书；点击时仍重新确认最新有效身份。
@@ -660,7 +698,8 @@ class _EbookPageState extends State<EbookPage> {
                     // 打开失败时提示原因，不影响书架状态。
                     try {
                       await showEbookPdfPage(context);
-                    } catch (error) { // 打开失败只提示原因，不影响书架状态
+                    } catch (error) {
+                      // 打开失败只提示原因，不影响书架状态
                       if (mounted) _message('打开 PDF 失败：$error'); // 页面仍在才提示
                     }
                   },
@@ -708,6 +747,11 @@ class _EbookPageState extends State<EbookPage> {
             tooltip: '管理分组',
             enabled: !_busy,
             onSelected: (String value) {
+              // 固定设置入口单独分派，不进入按冒号拆分组编号的分支。
+              if (value == 'menuVisibility') {
+                unawaited(_openMenuVisibility());
+                return;
+              }
               // 新建分组没有现有身份，直接走创建表单而不解析不存在的分组编号。
               if (value == 'new') {
                 unawaited(_manageGroup('new'));
@@ -719,21 +763,31 @@ class _EbookPageState extends State<EbookPage> {
               );
               unawaited(_manageGroup(parts[0], group));
             },
-            itemBuilder: (_) => <PopupMenuEntry<String>>[
-              const PopupMenuItem(value: 'new', child: Text('新建分组')),
-              // 每个真实分组分别生成改名与解散入口，操作始终携带稳定身份。
-              for (final EbookGroup group
-                  in _groups) ...<PopupMenuEntry<String>>[
-                PopupMenuItem(
-                  value: 'rename:${group.id}',
-                  child: Text('改名：${group.name}'),
-                ),
-                PopupMenuItem(
-                  value: 'delete:${group.id}',
-                  child: Text('解散：${group.name}'),
-                ),
+            itemBuilder: (_) => buildConfigurableMenuItems<String>(
+              hiddenKeys: MenuVisibilityStore.instance.hiddenFor('ebook'),
+              // 动态分组动作映射到固定类别键，使所有改名行、所有解散行各共用一个开关。
+              keyOf: (String value) => value.startsWith('rename:')
+                  ? 'rename'
+                  : value.startsWith('delete:')
+                  ? 'delete'
+                  : 'new',
+              settingsValue: 'menuVisibility',
+              entries: <PopupMenuEntry<String>>[
+                const PopupMenuItem(value: 'new', child: Text('新建分组')),
+                // 每个真实分组分别生成改名与解散入口，操作始终携带稳定身份。
+                for (final EbookGroup group
+                    in _groups) ...<PopupMenuEntry<String>>[
+                  PopupMenuItem(
+                    value: 'rename:${group.id}',
+                    child: Text('改名：${group.name}'),
+                  ),
+                  PopupMenuItem(
+                    value: 'delete:${group.id}',
+                    child: Text('解散：${group.name}'),
+                  ),
+                ],
               ],
-            ],
+            ),
             icon: const Icon(Icons.create_new_folder_outlined),
           ),
           // 入口四：批量导入 txt / epub。

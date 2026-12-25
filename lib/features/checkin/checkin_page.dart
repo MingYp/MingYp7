@@ -17,6 +17,8 @@ import 'package:flutter/services.dart';
 import '../../platform/home_widget_sync.dart';
 import '../../theme/app_widgets.dart';
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 import 'checkin_apps.dart';
 import 'checkin_goals_page.dart';
 import 'checkin_categories.dart';
@@ -31,6 +33,21 @@ import 'daily_mood_page.dart';
 import 'day_memories_page.dart';
 import 'checkin_heatmap_page.dart';
 import 'flashcard_page.dart';
+
+// 记忆主页「记忆管理」菜单可隐藏的项目；固定「菜单显示设置…」不在其中。
+const List<MenuVisibilityOption> _checkinMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'refresh', label: '刷新数据与提醒状态'),
+      MenuVisibilityOption(key: 'goals', label: '数值目标'),
+      MenuVisibilityOption(key: 'heatmap', label: '年度打卡热力图'),
+      MenuVisibilityOption(key: 'mood', label: '每日心情'),
+      MenuVisibilityOption(key: 'flashcards', label: '记忆卡片'),
+      MenuVisibilityOption(key: 'cumulative', label: '累计目标'),
+      MenuVisibilityOption(key: 'wishlist', label: '心愿单（积分兑换）'),
+      MenuVisibilityOption(key: 'categories', label: '管理分类'),
+      MenuVisibilityOption(key: 'sort', label: '分组拖动排序'),
+      MenuVisibilityOption(key: 'archive', label: '归档项目'),
+    ];
 
 // #region 页面入口与当前日筛选
 /// 今日状态筛选独立于搜索，周 N 次仍展示每项本周进度。
@@ -111,6 +128,34 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
     _month = (widget.initialDate ?? _today).month;
     _scheduleMidnight();
     unawaited(_refresh(syncNotifications: true));
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置，完成后刷新以便菜单使用最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开记忆管理菜单显示设置并保存；只改菜单显示，不动打卡或提醒。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '记忆菜单显示设置',
+      options: _checkinMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('checkin').toList(),
+    );
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('checkin', hidden);
+      if (!mounted) return;
+      setState(() {});
+      _message('菜单显示设置已保存');
+    } catch (error) {
+      if (mounted) _message('保存菜单显示设置失败：$error');
+    }
   }
 
   /// 外层切换「归档视图」时清空多选，避免把普通页的勾选带到归档页。
@@ -1343,7 +1388,9 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
             // 工具间直接切换：打开其他工具根页，返回时仍保留记忆列表状态。
             IconButton(
               tooltip: '切换工具',
-              onPressed: _busy ? null : () => showToolSwitcher(context, 'checkin'),
+              onPressed: _busy
+                  ? null
+                  : () => showToolSwitcher(context, 'checkin'),
               icon: const Icon(Icons.swap_horiz),
             ),
             // 纪念日定义只在记忆设定，时间侧通过此管理路由访问，不复制数据。
@@ -1418,72 +1465,83 @@ class _CheckinPageState extends State<CheckinPage> with WidgetsBindingObserver {
                         ),
                       ),
                     );
+                  // 固定菜单显示设置入口。
+                  case 'menuVisibility':
+                    unawaited(_openMenuVisibility());
                 }
               },
-              itemBuilder: (_) => <PopupMenuEntry<String>>[
-                const PopupMenuItem(value: 'refresh', child: Text('刷新数据与提醒状态')),
-                // 数值目标与原打卡分开管理，不共用「项目+日期」唯一约束。
-                const PopupMenuItem(value: 'goals', child: Text('数值目标')),
-                PopupMenuItem(
-                  value: 'heatmap',
-                  enabled: !_multiSelecting,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.grid_view_outlined),
-                    title: Text('年度打卡热力图'),
+              itemBuilder: (_) => buildConfigurableMenuItems<String>(
+                hiddenKeys: MenuVisibilityStore.instance.hiddenFor('checkin'),
+                keyOf: (String value) => value,
+                settingsValue: 'menuVisibility',
+                entries: <PopupMenuEntry<String>>[
+                  const PopupMenuItem(
+                    value: 'refresh',
+                    child: Text('刷新数据与提醒状态'),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'mood',
-                  enabled: !_multiSelecting,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.mood_outlined),
-                    title: Text('每日心情'),
+                  // 数值目标与原打卡分开管理，不共用「项目+日期」唯一约束。
+                  const PopupMenuItem(value: 'goals', child: Text('数值目标')),
+                  PopupMenuItem(
+                    value: 'heatmap',
+                    enabled: !_multiSelecting,
+                    child: const ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.grid_view_outlined),
+                      title: Text('年度打卡热力图'),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'flashcards',
-                  enabled: !_multiSelecting,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.quiz_outlined),
-                    title: Text('记忆卡片'),
+                  PopupMenuItem(
+                    value: 'mood',
+                    enabled: !_multiSelecting,
+                    child: const ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.mood_outlined),
+                      title: Text('每日心情'),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'cumulative',
-                  enabled: !_multiSelecting,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.stacked_line_chart),
-                    title: Text('累计目标'),
+                  PopupMenuItem(
+                    value: 'flashcards',
+                    enabled: !_multiSelecting,
+                    child: const ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.quiz_outlined),
+                      title: Text('记忆卡片'),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'wishlist',
-                  enabled: !_multiSelecting,
-                  child: const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.card_giftcard_outlined),
-                    title: Text('心愿单（积分兑换）'),
+                  PopupMenuItem(
+                    value: 'cumulative',
+                    enabled: !_multiSelecting,
+                    child: const ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.stacked_line_chart),
+                      title: Text('累计目标'),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'categories',
-                  enabled: !writeBlocked,
-                  child: const Text('管理分类'),
-                ),
-                PopupMenuItem(
-                  value: 'sort',
-                  enabled:
-                      !writeBlocked && !_multiSelecting && entries.isNotEmpty,
-                  child: const Text('分组拖动排序'),
-                ),
-                // 归档页不再提供同一归档路由，避免无限叠页。
-                if (!widget.archivedOnly)
-                  const PopupMenuItem(value: 'archive', child: Text('归档项目')),
-              ],
+                  PopupMenuItem(
+                    value: 'wishlist',
+                    enabled: !_multiSelecting,
+                    child: const ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.card_giftcard_outlined),
+                      title: Text('心愿单（积分兑换）'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'categories',
+                    enabled: !writeBlocked,
+                    child: const Text('管理分类'),
+                  ),
+                  PopupMenuItem(
+                    value: 'sort',
+                    enabled:
+                        !writeBlocked && !_multiSelecting && entries.isNotEmpty,
+                    child: const Text('分组拖动排序'),
+                  ),
+                  // 归档页不再提供同一归档路由，避免无限叠页。
+                  if (!widget.archivedOnly)
+                    const PopupMenuItem(value: 'archive', child: Text('归档项目')),
+                ],
+              ),
             ),
             // 正常页专有：查看归档、新建项目。
             if (!widget.archivedOnly) ...<Widget>[

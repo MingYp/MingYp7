@@ -16,6 +16,8 @@ import '../../theme/app_theme.dart';
 import '../../theme/app_widgets.dart';
 import '../../theme/app_empty_state.dart';
 import '../../pages/tool_switcher.dart';
+import '../../toolbox/menu_visibility_store.dart';
+import '../../toolbox/menu_visibility_sheet.dart';
 import 'note_editor_page.dart';
 import 'note_detail_page.dart';
 import 'notes_heatmap_page.dart';
@@ -39,7 +41,24 @@ enum _NotesLibraryAction {
   exportNotes,
   templates,
   refresh,
+
+  /// 固定恢复入口，不参与隐藏配置。
+  menuVisibility,
 }
+
+// 笔记更多菜单中可隐藏的项目；固定「菜单显示设置…」不在其中。
+const List<MenuVisibilityOption> _notesMenuVisibilityOptions =
+    <MenuVisibilityOption>[
+      MenuVisibilityOption(key: 'todos', label: '未完成待办总览'),
+      MenuVisibilityOption(key: 'dailyReview', label: '每日回顾（随机旧笔记）'),
+      MenuVisibilityOption(key: 'heatmap', label: '写作热力图'),
+      MenuVisibilityOption(key: 'folders', label: '文件夹与标签'),
+      MenuVisibilityOption(key: 'templates', label: '模板／从模板新建'),
+      MenuVisibilityOption(key: 'trash', label: '回收站'),
+      MenuVisibilityOption(key: 'importNotes', label: '导入 MD/TXT'),
+      MenuVisibilityOption(key: 'exportNotes', label: '选择导出'),
+      MenuVisibilityOption(key: 'refresh', label: '刷新笔记'),
+    ];
 
 // #region 页面与快照
 /// 笔记入口页，筛选与选择只在当前页面会话中保留，不改变持久化数据。
@@ -103,6 +122,39 @@ class _NotesPageState extends State<NotesPage> {
   void initState() {
     super.initState();
     _reload();
+    unawaited(_loadMenuVisibility());
+  }
+
+  /// 预读共享菜单隐藏配置，完成后刷新页面以便菜单直接读到最新值。
+  Future<void> _loadMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
+  /// 打开笔记菜单显示设置并保存；只更新菜单过滤，不影响笔记数据。
+  Future<void> _openMenuVisibility() async {
+    await MenuVisibilityStore.instance.ensureLoaded();
+    if (!mounted) return;
+    final List<String>? hidden = await showMenuVisibilitySheet(
+      context,
+      title: '笔记菜单显示设置',
+      options: _notesMenuVisibilityOptions,
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('notes').toList(),
+    );
+    // 用户取消时保持原配置。
+    if (hidden == null || !mounted) return;
+    try {
+      await MenuVisibilityStore.instance.saveScope('notes', hidden);
+      if (!mounted) return;
+      setState(() {});
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('菜单显示设置已保存')));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('保存菜单显示设置失败：$error')));
+      }
+    }
   }
 
   /// 释放搜索控制器；它由本 State 创建，必须自己释放。
@@ -418,9 +470,8 @@ class _NotesPageState extends State<NotesPage> {
           .toList(growable: false);
       // 没有任何活跃笔记时只提示，不打开空白编辑器冒充旧笔记。
       if (active.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('还没有可回顾的旧笔记')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('还没有可回顾的旧笔记')));
         return;
       }
       final DateTime now = DateTime.now();
@@ -435,9 +486,8 @@ class _NotesPageState extends State<NotesPage> {
     } catch (_) {
       // 读取失败时提示用户稍后重试，不改变当前列表与筛选条件。
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('每日回顾读取失败，请稍后重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('每日回顾读取失败，请稍后重试')));
     }
   }
 
@@ -662,7 +712,9 @@ class _NotesPageState extends State<NotesPage> {
             // 工具间直接切换：打开其他工具根页，返回时仍回到当前笔记列表状态。
             IconButton(
               tooltip: '切换工具',
-              onPressed: _busy ? null : () => showToolSwitcher(context, 'notes'),
+              onPressed: _busy
+                  ? null
+                  : () => showToolSwitcher(context, 'notes'),
               icon: const Icon(Icons.swap_horiz),
             ),
             IconButton(
@@ -858,44 +910,56 @@ class _NotesPageState extends State<NotesPage> {
         // 读取失败时也允许主动刷新，恢复可写快照。
         case _NotesLibraryAction.refresh:
           _reload();
+        // 菜单显示设置入口固定保留，不受隐藏配置影响。
+        case _NotesLibraryAction.menuVisibility:
+          unawaited(_openMenuVisibility());
       }
     },
-    itemBuilder: (_) => <PopupMenuEntry<_NotesLibraryAction>>[
-      _menuItem(_NotesLibraryAction.todos, Icons.checklist, '未完成待办总览'),
-      _menuItem(_NotesLibraryAction.dailyReview, Icons.history_edu_outlined, '每日回顾（随机旧笔记）'),
-      _menuItem(_NotesLibraryAction.heatmap, Icons.grid_on_outlined, '写作热力图'),
-      // 管理、模板与导入导出要求成功快照；刷新入口仍可从读取失败恢复。
-      _menuItem(_NotesLibraryAction.folders, Icons.folder_outlined, '文件夹与标签'),
-      _menuItem(
-        _NotesLibraryAction.templates,
-        Icons.note_add_outlined,
-        '模板／从模板新建',
-      ),
-      _menuItem(
-        _NotesLibraryAction.trash,
-        Icons.delete_outline,
-        '回收站（${snapshot?.deletedCount ?? 0}）',
-      ),
-      _menuItem(
-        _NotesLibraryAction.importNotes,
-        Icons.file_upload_outlined,
-        '导入 MD/TXT',
-      ),
-      _menuItem(
-        _NotesLibraryAction.exportNotes,
-        Icons.file_download_outlined,
-        '选择导出',
-      ),
-      // 分隔线把「刷新」与写操作区分开——它不是一次数据修改。
-      const PopupMenuDivider(),
-      // 刷新：始终可用（只要不在加载/忙碌），不看是否可写。
-      _menuItem(
-        _NotesLibraryAction.refresh,
-        Icons.refresh,
-        '刷新笔记',
-        enabled: !_loading && !_busy,
-      ),
-    ],
+    itemBuilder: (_) => buildConfigurableMenuItems<_NotesLibraryAction>(
+      hiddenKeys: MenuVisibilityStore.instance.hiddenFor('notes'),
+      keyOf: (_NotesLibraryAction action) => action.name,
+      settingsValue: _NotesLibraryAction.menuVisibility,
+      entries: <PopupMenuEntry<_NotesLibraryAction>>[
+        _menuItem(_NotesLibraryAction.todos, Icons.checklist, '未完成待办总览'),
+        _menuItem(
+          _NotesLibraryAction.dailyReview,
+          Icons.history_edu_outlined,
+          '每日回顾（随机旧笔记）',
+        ),
+        _menuItem(_NotesLibraryAction.heatmap, Icons.grid_on_outlined, '写作热力图'),
+        // 管理、模板与导入导出要求成功快照；刷新入口仍可从读取失败恢复。
+        _menuItem(_NotesLibraryAction.folders, Icons.folder_outlined, '文件夹与标签'),
+        _menuItem(
+          _NotesLibraryAction.templates,
+          Icons.note_add_outlined,
+          '模板／从模板新建',
+        ),
+        _menuItem(
+          _NotesLibraryAction.trash,
+          Icons.delete_outline,
+          '回收站（${snapshot?.deletedCount ?? 0}）',
+        ),
+        _menuItem(
+          _NotesLibraryAction.importNotes,
+          Icons.file_upload_outlined,
+          '导入 MD/TXT',
+        ),
+        _menuItem(
+          _NotesLibraryAction.exportNotes,
+          Icons.file_download_outlined,
+          '选择导出',
+        ),
+        // 分隔线把「刷新」与写操作区分开——它不是一次数据修改。
+        const PopupMenuDivider(),
+        // 刷新：始终可用（只要不在加载/忙碌），不看是否可写。
+        _menuItem(
+          _NotesLibraryAction.refresh,
+          Icons.refresh,
+          '刷新笔记',
+          enabled: !_loading && !_busy,
+        ),
+      ],
+    ),
     // 触发器是「更多」文字按钮样式，而不是默认的图标。
     child: const Padding(
       padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
