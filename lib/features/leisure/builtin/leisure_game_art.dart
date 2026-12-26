@@ -1,19 +1,16 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/builtin/leisure_game_art.dart
-// 职责：内置两款联机小游戏的插画与配色——五子棋的木纹棋盘、立体棋子、封面；
-//       斗地主的绿绒牌桌与扇形摊牌封面。封面在休闲列表卡片与联机大厅顶部共用。
-// 对外入口：GomokuArt、GomokuCoverPainter、DoudizhuFelt、DoudizhuCoverPainter。
-// 取舍：全部用 CustomPainter 画，不引入图片资源；木纹、绒面颗粒用固定种子生成，
-//       每次重绘结果一致不会闪动。棋盘与牌桌的颜色固定不随主题翻转（它们是「实物」），
-//       只有页面背景会按明暗模式取不同的纸色。
+// 职责：内置五子棋的插画与配色——木纹棋盘、立体棋子、封面。封面在休闲列表卡片与联机大厅
+//       顶部共用。
+// 对外入口：GomokuArt、GomokuCoverPainter。
+// 取舍：全部用 CustomPainter 画，不引入图片资源；木纹颗粒用固定种子生成，每次重绘结果一致
+//       不会闪动。棋盘的颜色固定不随主题翻转（它是「实物」），只有页面背景会按明暗模式取不同
+//       的纸色。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-
-import 'doudizhu_domain.dart';
-import 'playing_card.dart';
 
 /// 五子棋绘制素材：木纹底板、棋子、棋盘线颜色。
 abstract final class GomokuArt {
@@ -208,159 +205,4 @@ class GomokuCoverPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant GomokuCoverPainter oldDelegate) => oldDelegate.dark != dark;
-}
-
-/// 斗地主牌桌配色与绿绒底绘制。
-abstract final class DoudizhuFelt {
-  /// 绒面顶部颜色。
-  static const Color top = Color(0xFF3A8A5C);
-
-  /// 绒面底部颜色。
-  static const Color bottom = Color(0xFF1F5E3A);
-
-  /// 顶灯打在牌桌中央的高光色。
-  static const Color glow = Color(0xFF6FBF8C);
-
-  /// 金色：地主标识、倍数、结算卡描边。
-  static const Color gold = Color(0xFFF3C969);
-
-  /// 主按钮（出牌）的琥珀色与其上的深色字。
-  static const Color amber = Color(0xFFF0A93B);
-  static const Color amberInk = Color(0xFF3A2400);
-
-  /// 结算卡等浮层的深绿底。
-  static const Color card = Color(0xFF1B4A30);
-
-  /// 画一块绿绒牌桌：上下渐变、中央柔光、固定种子的绒面颗粒。
-  static void paint(Canvas canvas, Rect rect) {
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[top, bottom],
-        ).createShader(rect),
-    );
-    // 中央柔光模拟顶灯，只覆盖一块圆形区域。
-    final Rect halo = Rect.fromCircle(
-      center: rect.center - Offset(0, rect.height * 0.12),
-      radius: rect.width * 0.78,
-    );
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = RadialGradient(
-          colors: <Color>[glow.withValues(alpha: 0.32), glow.withValues(alpha: 0)],
-        ).createShader(halo),
-    );
-    // 绒面颗粒：固定种子的一像素短竖线，密度随面积变化。
-    final Paint grain = Paint()
-      ..color = Colors.white.withValues(alpha: 0.05)
-      ..strokeWidth = 1;
-    final math.Random rng = math.Random(7);
-    final int count = (rect.width * rect.height / 150).round();
-    for (int i = 0; i < count; i++) {
-      final Offset p = Offset(
-        rect.left + rng.nextDouble() * rect.width,
-        rect.top + rng.nextDouble() * rect.height,
-      );
-      canvas.drawLine(p, p + const Offset(0, 1.2), grain);
-    }
-  }
-}
-
-/// 整页绿绒背景绘制器；画面内容固定，父级重建时不需要重画。
-class DoudizhuFeltPainter extends CustomPainter {
-  /// 构造：无参数，整页只画一次。
-  const DoudizhuFeltPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // 牌桌上下各压一道暗边，让中间的出牌区更像坐在桌前看过去。
-    DoudizhuFelt.paint(canvas, Offset.zero & size);
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: <double>[0, 0.18, 0.82, 1],
-          colors: <Color>[Color(0x33000000), Color(0x00000000), Color(0x00000000), Color(0x40000000)],
-        ).createShader(Offset.zero & size),
-    );
-    // 横屏时在桌面中上部压一个极淡的「斗地主」水印，呼应欢乐斗地主的桌面 Logo；竖屏兜底排布太挤不画。
-    if (size.width > size.height) {
-      final TextPainter mark = TextPainter(
-        text: TextSpan(
-          text: '斗地主',
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.07),
-            fontSize: math.min(size.width * 0.11, size.height * 0.2),
-            fontWeight: FontWeight.w900,
-            letterSpacing: size.width * 0.01,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      mark.paint(canvas, Offset((size.width - mark.width) / 2, size.height * 0.3 - mark.height / 2));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant DoudizhuFeltPainter oldDelegate) => false;
-}
-
-/// 斗地主封面：绿绒牌桌上向右扇形摊开的四张牌（小王、红心 K、黑桃 A、一张盖牌）。
-class DoudizhuCoverPainter extends CustomPainter {
-  /// 构造：无参数，画面固定。
-  const DoudizhuCoverPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Rect rect = Offset.zero & size;
-    DoudizhuFelt.paint(canvas, rect);
-    // 封面较矮（横屏大厅只有 150 高）时按高度缩放，扇形牌顶不被裁掉。
-    final double cardW = math.min(size.width * 0.22, size.height * 0.5);
-    final double cardH = cardW * PlayingCard.aspect;
-    // 扇形的支点在牌的左下角附近，三张牌依次向右旋转。
-    final Offset pivot = Offset(size.width * 0.6, size.height * 0.98);
-    final List<(DdzCard?, double, double)> fan = <(DdzCard?, double, double)>[
-      (null, -0.5, 0.0),
-      (DdzCard.of(52), -0.3, 10.0),
-      (DdzCard.ofSuitRank(1, 13), -0.1, 20.0),
-      (DdzCard.ofSuitRank(0, 14), 0.12, 30.0),
-    ];
-    for (final (DdzCard? card, double angle, double lift) in fan) {
-      canvas.save();
-      canvas.translate(pivot.dx, pivot.dy - lift);
-      canvas.rotate(angle);
-      canvas.translate(-cardW * 0.5, -cardH);
-      PlayingCardPainter(faceUp: card != null, card: card, covered: lift < 30).paint(
-        canvas,
-        Size(cardW, cardH),
-      );
-      canvas.restore();
-    }
-    // 左上角一排三张小盖牌代表底牌，呼应牌桌。
-    final double miniW = math.min(size.width * 0.085, size.height * 0.24);
-    for (int i = 0; i < 3; i++) {
-      canvas.save();
-      canvas.translate(size.width * 0.12 + i * miniW * 0.62, size.height * 0.14);
-      PlayingCardPainter(faceUp: false).paint(canvas, Size(miniW, miniW * PlayingCard.aspect));
-      canvas.restore();
-    }
-    // 金色圆环点缀在扇形牌后方。
-    canvas.drawCircle(
-      Offset(size.width * 0.74, size.height * 0.4),
-      math.min(size.width * 0.19, size.height * 0.4),
-      Paint()
-        ..color = DoudizhuFelt.gold.withValues(alpha: 0.16)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant DoudizhuCoverPainter oldDelegate) => false;
 }

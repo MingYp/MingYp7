@@ -17,8 +17,7 @@ import 'lan_game_session.dart';
 
 /// 联机大厅；游戏页面在尚未开局时展示它。
 class LanGameLobby extends StatelessWidget {
-  /// 构造：[cover] 为顶部封面画，[seatColors] 给每个座位一个头像色，[rules] 为规则说明行，
-  /// [settings] 为可选的对战设置部件。
+  /// 构造：[cover] 为顶部封面画，[seatColors] 给每个座位一个头像色，[rules] 为规则说明行。
   const LanGameLobby({
     super.key,
     required this.gameTitle,
@@ -33,7 +32,6 @@ class LanGameLobby extends StatelessWidget {
     required this.onStart,
     required this.onReady,
     required this.onCopyInvite,
-    this.settings,
   });
 
   /// 游戏名，叠在封面左下角。
@@ -71,9 +69,6 @@ class LanGameLobby extends StatelessWidget {
 
   /// 房主复制邀请文本。
   final VoidCallback onCopyInvite;
-
-  /// 对战设置（可选），放在主操作按钮上方，例如斗地主的记牌器开关。
-  final Widget? settings;
 
   @override
   Widget build(BuildContext context) {
@@ -154,8 +149,7 @@ class LanGameLobby extends StatelessWidget {
                         _buildSeats(theme, full, compact: true),
                         const SizedBox(height: 8),
                         ..._buildHints(theme, inRoom: inRoom, full: full, iAmHost: iAmHost),
-                        if (settings != null) ...<Widget>[const SizedBox(height: 8), settings!],
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
                         actions,
                       ],
                     ),
@@ -174,7 +168,6 @@ class LanGameLobby extends StatelessWidget {
             _buildSeats(theme, full),
             const SizedBox(height: 12),
             ..._buildHints(theme, inRoom: inRoom, full: full, iAmHost: iAmHost),
-            if (settings != null) ...<Widget>[const SizedBox(height: 12), settings!],
             const SizedBox(height: 14),
             _buildRules(theme),
             const SizedBox(height: 18),

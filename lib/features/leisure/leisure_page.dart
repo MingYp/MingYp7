@@ -1,7 +1,8 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/leisure_page.dart
-// 职责：休闲工具对外唯一入口页——「内置游戏」（五子棋、斗地主两款原生局域网联机游戏）与
+// 职责：休闲工具对外唯一入口页——「内置游戏」（五子棋一款原生局域网联机游戏）与
 //       「HTML 游戏」（导入、搜索、重命名、删除、点击游玩本地 HTML 小游戏）两个分页。
+//       其它玩法（含斗地主）不再做原生版，统一走 HTML 导入。
 // 对外入口：LeisurePage（首页与工具切换器引用）。
 // 取舍：HTML 游戏文件与索引归休闲自己的 LeisureHtmlStore（存 app_flutter/leisure），
 //       游玩页复用上网 BrowserTabPage 但加载各自固定回环 http 端口以保存 localStorage 存档；
@@ -16,7 +17,6 @@ import 'package:flutter/material.dart';
 import '../../pages/tool_switcher.dart';
 import '../../theme/app_theme.dart';
 import '../browser/browser_local_html_import_flow.dart';
-import 'builtin/doudizhu_page.dart';
 import 'builtin/gomoku_page.dart';
 import 'builtin/leisure_game_art.dart';
 import 'lan/lan_room_manager.dart';
@@ -48,7 +48,7 @@ final class _BuiltinGame {
   final WidgetBuilder builder;
 }
 
-// 两款原生内置游戏：都只在局域网房间内与真人对战，没有单机模式。
+// 唯一一款原生内置游戏：只在局域网房间内与真人对战，没有单机模式。
 const List<_BuiltinGame> _builtinGames = <_BuiltinGame>[
   _BuiltinGame(
     title: '五子棋',
@@ -57,26 +57,13 @@ const List<_BuiltinGame> _builtinGames = <_BuiltinGame>[
     cover: _gomokuCover,
     builder: _buildGomoku,
   ),
-  _BuiltinGame(
-    title: '斗地主',
-    description: '三人局域网对战 · 经典叫分制 · 炸弹与春天翻倍 · 累计积分',
-    players: '3 人联机',
-    cover: _doudizhuCover,
-    builder: _buildDoudizhu,
-  ),
 ];
 
 /// 五子棋封面：木色按明暗模式取深浅。
 CustomPainter _gomokuCover(bool dark) => GomokuCoverPainter(dark: dark);
 
-/// 斗地主封面：绿绒牌桌不随主题变。
-CustomPainter _doudizhuCover(bool dark) => const DoudizhuCoverPainter();
-
 /// 构造五子棋页面。
 Widget _buildGomoku(BuildContext context) => const GomokuPage();
-
-/// 构造斗地主页面。
-Widget _buildDoudizhu(BuildContext context) => const DoudizhuPage();
 // #endregion
 
 /// 休闲工具主页面。

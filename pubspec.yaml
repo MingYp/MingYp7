@@ -3,8 +3,8 @@
 name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
-# 版本名沿用 0.3.0；构建 134 内置游戏改为五子棋、斗地主两款局域网联机对战（移除原 5 款单机小游戏）。
-version: 0.3.0+134
+# 版本名沿用 0.3.0；构建 135 内置游戏只保留五子棋（移除构建 134 的原生斗地主，其它玩法走 HTML 导入）。
+version: 0.3.0+135
 
 environment:
   sdk: ^3.13.3

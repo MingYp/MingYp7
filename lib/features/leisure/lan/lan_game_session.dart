@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/lan/lan_game_session.dart
-// 职责：原生内置联机小游戏（五子棋、斗地主）共用的房间快照视图、待发消息与信封编解码。
+// 职责：原生内置联机小游戏（五子棋）共用的房间快照视图、待发消息与信封编解码。
 // 对外入口：LanGamePlayer、LanGameRoom、LanGameOutgoing、LanGameWire。
 // 取舍：纯 Dart 无副作用——只做 Map 与值对象之间的互转，不订阅流、不发送、不读时钟；
 //       房间事件的订阅与消息发送由各游戏页面持有，与 LanRoomManager 的生命周期对齐。
