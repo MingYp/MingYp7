@@ -662,7 +662,8 @@ class LanRoomManager {
     _connecting = true;
     _error = null;
     _clientConnectAddress = parsed.address!;
-    _clientMyName = normalizePlayerName(playerName, fallback: '玩家1');
+    // 昵称留空时原样发空串，由房主按座位自动编号（玩家2、玩家3…）；非空则裁剪到 16 字。
+    _clientMyName = normalizePlayerName(playerName, fallback: '');
     _intentionalClose = false;
     _emitState();
 

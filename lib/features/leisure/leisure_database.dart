@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/leisure_database.dart
 // 职责：休闲模块独立的 leisure.db 单连接与增量迁移；保存 HTML 小游戏索引（含专属回环端口）
-//       与内置小游戏最好成绩键值。
+//       与休闲键值偏好（如 HTML 游戏绑定的联机端口）。
 // 对外入口：LeisureDatabase.instance()。
 // 取舍：HTML 游戏有独立的元数据与文件目录，不再混用上网的 local_html_documents；
 //       端口写在游戏表里保证重开 App 后仍用同一 origin，localStorage 存档不丢。
@@ -58,7 +58,7 @@ class LeisureDatabase {
         ''');
       },
       onUpgrade: (Database database, int oldVersion, int newVersion) async {
-        // 从 v1 升级时只补建 HTML 游戏表，不动原有内置游戏最好成绩键值。
+        // 从 v1 升级时只补建 HTML 游戏表，不动原有键值偏好（含旧版内置游戏成绩键）。
         if (oldVersion < 2) {
           await _createHtmlGameTable(database);
         }

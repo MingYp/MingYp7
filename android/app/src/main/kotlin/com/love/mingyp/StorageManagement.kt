@@ -87,7 +87,7 @@ internal object StorageManagement {
             "timer.db" to "时间数据库", "checkin.db" to "记忆数据库", "browser.db" to "上网数据库（含离线文本）",
             "ledger.db" to "记账数据库（含截图附件）", "calc.db" to "计算数据库",
             "music.db" to "音乐数据库（含媒体库元数据与歌词）", "toolbox.db" to "工具箱设置数据库",
-            "leisure.db" to "休闲数据库（含HTML游戏索引与内置小游戏最好成绩）")
+            "leisure.db" to "休闲数据库（含HTML游戏索引与联机设置）")
         // 业务边界用固定白名单命名，不返回书名、笔记标题、网址或账目内容。
         for ((name, _) in BackupArchive.versions) {
             val main = File(live, "databases/$name")

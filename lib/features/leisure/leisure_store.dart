@@ -1,17 +1,18 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/leisure_store.dart
-// 职责：读写 leisure.db 的 leisure_prefs 键值偏好——保存 5 款内置小游戏的最高纪录。
+// 职责：读写 leisure.db 的 leisure_prefs 键值偏好——保存每款 HTML 游戏绑定的自定义联机端口。
 // 对外入口：LeisureStore。
 // 取舍：只存轻量键值；HTML 游戏索引与文件由 leisure_html_store.dart 专门管理。
+//       旧版 5 款单机小游戏的成绩键已无人读写，留在表里无害，不做主动清理。
 // ─────────────────────────────────────────────────────────────
 
 import 'package:sqflite/sqflite.dart';
 
 import 'leisure_database.dart';
 
-/// 休闲模块内置游戏最好成绩读写。
+/// 休闲模块键值偏好读写。
 abstract final class LeisureStore {
-  /// 读取一个整数偏好（如内置游戏最高分、最少步数）；未设置或值损坏时返回 [fallback]。
+  /// 读取一个整数偏好（如 HTML 游戏联机端口）；未设置或值损坏时返回 [fallback]。
   static Future<int> readInt(String key, {int fallback = 0}) async {
     final Database database = await LeisureDatabase.instance();
     final List<Map<String, Object?>> rows = await database.query(

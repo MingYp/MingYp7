@@ -4,6 +4,8 @@
 //       提供建房、粘贴邀请一键加入、复制邀请文本、切换本机网卡 IP、查看座位与准备状态、
 //       修改昵称、设置准备、房主移出成员、离开/解散房间。
 // 说明：关闭面板只结束 `openPanel` 返回的 Future，不自动退出已加入的房间。
+//       可选参数 maxPlayers / initialName 只给人数固定的原生内置联机游戏（五子棋、斗地主）使用：
+//       传了 maxPlayers 就锁定房间人数、不再显示人数下拉；initialName 传空串表示昵称留空由房间按座位编号。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
@@ -15,21 +17,41 @@ import 'lan_room_manager.dart';
 
 /// 局域网对战原生面板组件。
 class LanRoomPanel extends StatefulWidget {
-  const LanRoomPanel({super.key, this.initialPort});
+  /// 构造：[initialPort] 为当前游戏绑定的默认建房端口；[maxPlayers] 锁定房间人数；[initialName] 为昵称初始文字。
+  const LanRoomPanel({
+    super.key,
+    this.initialPort,
+    this.maxPlayers,
+    this.initialName,
+  });
 
   /// 当前游戏绑定的默认建房端口；为 0 或 null 时填入全局默认端口 7521。
   final int? initialPort;
 
+  /// 固定人数上限（含房主，2～16）；非 null 时建房只能用这个人数且面板不显示人数下拉。
+  final int? maxPlayers;
+
+  /// 昵称输入框初始文字；null 时沿用默认的「玩家1」，传空串表示留空、由房间按座位自动编号。
+  final String? initialName;
+
   /// 以便捷静态方法弹出面板；Promise 在面板关闭时完成。
-  static Future<void> show(BuildContext context, {int? initialPort}) async {
+  static Future<void> show(
+    BuildContext context, {
+    int? initialPort,
+    int? maxPlayers,
+    String? initialName,
+  }) async {
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (BuildContext sheetContext) =>
-          LanRoomPanel(initialPort: initialPort),
+      builder: (BuildContext sheetContext) => LanRoomPanel(
+        initialPort: initialPort,
+        maxPlayers: maxPlayers,
+        initialName: initialName,
+      ),
     );
   }
 
@@ -39,9 +61,7 @@ class LanRoomPanel extends StatefulWidget {
 
 class _LanRoomPanelState extends State<LanRoomPanel> {
   final LanRoomManager _manager = LanRoomManager.instance;
-  final TextEditingController _nameController = TextEditingController(
-    text: '玩家1',
-  );
+  final TextEditingController _nameController = TextEditingController();
   final TextEditingController _targetController = TextEditingController();
   final TextEditingController _codeController = TextEditingController();
   final TextEditingController _renameController = TextEditingController();
@@ -49,7 +69,8 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
   late final TextEditingController _portController;
 
   StreamSubscription<Map<String, Object?>>? _stateSub;
-  int _maxPlayers = 8;
+  // 建房人数上限：面板传了固定人数就用它，否则默认 8 人并可下拉修改。
+  late int _maxPlayers;
   bool _busy = false;
   String? _localTip;
 
@@ -60,6 +81,13 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
         ? widget.initialPort!
         : LanRoomProtocol.defaultPort;
     _portController = TextEditingController(text: '$initPort');
+    // 昵称：未指定时沿用默认「玩家1」，指定（可为空串）时按指定值预填。
+    _nameController.text = widget.initialName ?? '玩家1';
+    // 固定人数只在合法范围内生效，越界退回 8 人。
+    final int? fixedPlayers = widget.maxPlayers;
+    _maxPlayers = (fixedPlayers != null && fixedPlayers >= 2 && fixedPlayers <= 16)
+        ? fixedPlayers
+        : 8;
     _stateSub = _manager.stateChanges.listen((Map<String, Object?> state) {
       if (!mounted) return;
       setState(() {});
@@ -235,10 +263,12 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
           controller: _nameController,
           maxLength: 16,
           enabled: !disabled,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: '我的昵称',
             hintText: '1～16 个字符',
-            prefixIcon: Icon(Icons.person_outline),
+            // 指定了初始昵称（含空串）时在输入框下方提示留空会按座位自动编号。
+            helperText: widget.initialName != null ? '留空则按座位自动编号' : null,
+            prefixIcon: const Icon(Icons.person_outline),
           ),
         ),
         const SizedBox(height: 4),
@@ -259,34 +289,51 @@ class _LanRoomPanelState extends State<LanRoomPanel> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    const Text('人数上限（含自己）'),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<int>(
-                        initialValue: _maxPlayers,
-                        isDense: true,
-                        items: List<DropdownMenuItem<int>>.generate(15, (
-                          int i,
-                        ) {
-                          final int n = i + 2;
-                          return DropdownMenuItem<int>(
-                            value: n,
-                            child: Text('$n 人'),
-                          );
-                        }),
-                        onChanged: disabled
-                            ? null
-                            : (int? value) {
-                                if (value != null) {
-                                  setState(() => _maxPlayers = value);
-                                }
-                              },
+                // 人数上限：面板传了固定人数就只显示不可改的一行，否则给下拉框。
+                if (widget.maxPlayers != null)
+                  Row(
+                    children: <Widget>[
+                      const Text('人数上限（含自己）'),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          '$_maxPlayers 人（本游戏固定）',
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  )
+                else
+                  Row(
+                    children: <Widget>[
+                      const Text('人数上限（含自己）'),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          initialValue: _maxPlayers,
+                          isDense: true,
+                          items: List<DropdownMenuItem<int>>.generate(15, (
+                            int i,
+                          ) {
+                            final int n = i + 2;
+                            return DropdownMenuItem<int>(
+                              value: n,
+                              child: Text('$n 人'),
+                            );
+                          }),
+                          onChanged: disabled
+                              ? null
+                              : (int? value) {
+                                  if (value != null) {
+                                    setState(() => _maxPlayers = value);
+                                  }
+                                },
+                        ),
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 12),
                 // 联机监听端口：默认带这款游戏的绑定端口，也可在弹窗里临时改其它端口再建房。
                 TextField(

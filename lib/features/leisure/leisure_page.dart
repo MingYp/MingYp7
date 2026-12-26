@@ -1,11 +1,11 @@
 // ─────────────────────────────────────────────────────────────
 // 文件：lib/features/leisure/leisure_page.dart
-// 职责：休闲工具对外唯一入口页——「内置游戏」（5 款原生小游戏）与「HTML 游戏」
-//       （导入、搜索、重命名、删除、点击游玩本地 HTML 小游戏）两个分页。
+// 职责：休闲工具对外唯一入口页——「内置游戏」（五子棋、斗地主两款原生局域网联机游戏）与
+//       「HTML 游戏」（导入、搜索、重命名、删除、点击游玩本地 HTML 小游戏）两个分页。
 // 对外入口：LeisurePage（首页与工具切换器引用）。
 // 取舍：HTML 游戏文件与索引归休闲自己的 LeisureHtmlStore（存 app_flutter/leisure），
 //       游玩页复用上网 BrowserTabPage 但加载各自固定回环 http 端口以保存 localStorage 存档；
-//       内置游戏最高纪录存 leisure.db 的 leisure_prefs。
+//       内置游戏仅联机、不落成绩，页面只负责展示入口卡片，联机房间由各游戏页自己管理。
 // ─────────────────────────────────────────────────────────────
 
 import 'dart:async';
@@ -14,12 +14,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../pages/tool_switcher.dart';
+import '../../theme/app_theme.dart';
 import '../browser/browser_local_html_import_flow.dart';
-import 'builtin/g2048_page.dart';
-import 'builtin/memory_match_page.dart';
-import 'builtin/minesweeper_page.dart';
-import 'builtin/slide_puzzle_page.dart';
-import 'builtin/snake_page.dart';
+import 'builtin/doudizhu_page.dart';
+import 'builtin/gomoku_page.dart';
+import 'builtin/leisure_game_art.dart';
 import 'lan/lan_room_manager.dart';
 import 'leisure_domain.dart';
 import 'leisure_html_player_page.dart';
@@ -27,77 +26,57 @@ import 'leisure_html_store.dart';
 import 'leisure_store.dart';
 
 // #region 内置游戏目录
-/// 内置小游戏卡片元数据：标题、一句话玩法说明、图标、主题色与页面构造器。
+/// 内置游戏卡片元数据：标题、一句话玩法说明、联机人数、封面画与页面构造器。
 final class _BuiltinGame {
-  /// 构造：静态常量列表使用，页面构造器不携带任何已有点击状态。
+  /// 构造：常量列表使用，页面构造器不携带任何已有点击状态。
   const _BuiltinGame({
     required this.title,
     required this.description,
-    required this.icon,
-    required this.color,
+    required this.players,
+    required this.cover,
     required this.builder,
   });
 
   final String title;
   final String description;
-  final IconData icon;
-  final Color color;
+
+  /// 联机人数标签，例如「2 人联机」。
+  final String players;
+
+  /// 按明暗模式返回封面画。
+  final CustomPainter Function(bool dark) cover;
   final WidgetBuilder builder;
 }
 
-// 5 款纯离线内置小游戏，全部不联网、不读写外部文件，最高纪录存 leisure.db。
+// 两款原生内置游戏：都只在局域网房间内与真人对战，没有单机模式。
 const List<_BuiltinGame> _builtinGames = <_BuiltinGame>[
   _BuiltinGame(
-    title: '2048',
-    description: '滑动数字方块，合成更大数字',
-    icon: Icons.grid_4x4,
-    color: Color(0xFFF59563),
-    builder: _buildG2048,
+    title: '五子棋',
+    description: '双人局域网对战 · 黑先无禁手 · 悔棋 / 认输 / 再来一局',
+    players: '2 人联机',
+    cover: _gomokuCover,
+    builder: _buildGomoku,
   ),
   _BuiltinGame(
-    title: '贪吃蛇',
-    description: '经典小蛇吃豆，支持穿墙模式',
-    icon: Icons.pest_control_rodent_outlined,
-    color: Color(0xFF2B8656),
-    builder: _buildSnake,
-  ),
-  _BuiltinGame(
-    title: '扫雷',
-    description: '经典推理排雷，三档难度可选',
-    icon: Icons.flag_outlined,
-    color: Color(0xFF3D66A0),
-    builder: _buildMinesweeper,
-  ),
-  _BuiltinGame(
-    title: '数字华容道',
-    description: '复原顺序数字，3×3 与 4×4 切换',
-    icon: Icons.format_list_numbered,
-    color: Color(0xFF5D52B8),
-    builder: _buildSlide,
-  ),
-  _BuiltinGame(
-    title: '记忆翻牌',
-    description: '翻出成对图标，锻炼瞬间记忆',
-    icon: Icons.style_outlined,
-    color: Color(0xFFA23E7C),
-    builder: _buildMemoryMatch,
+    title: '斗地主',
+    description: '三人局域网对战 · 经典叫分制 · 炸弹与春天翻倍 · 累计积分',
+    players: '3 人联机',
+    cover: _doudizhuCover,
+    builder: _buildDoudizhu,
   ),
 ];
 
-/// 构造 2048 页面（用顶层函数包装以便列表保持 const）。
-Widget _buildG2048(BuildContext context) => const G2048Page();
+/// 五子棋封面：木色按明暗模式取深浅。
+CustomPainter _gomokuCover(bool dark) => GomokuCoverPainter(dark: dark);
 
-/// 构造贪吃蛇页面。
-Widget _buildSnake(BuildContext context) => const SnakePage();
+/// 斗地主封面：绿绒牌桌不随主题变。
+CustomPainter _doudizhuCover(bool dark) => const DoudizhuCoverPainter();
 
-/// 构造扫雷页面。
-Widget _buildMinesweeper(BuildContext context) => const MinesweeperPage();
+/// 构造五子棋页面。
+Widget _buildGomoku(BuildContext context) => const GomokuPage();
 
-/// 构造数字华容道页面。
-Widget _buildSlide(BuildContext context) => const SlidePuzzlePage();
-
-/// 构造记忆翻牌页面。
-Widget _buildMemoryMatch(BuildContext context) => const MemoryMatchPage();
+/// 构造斗地主页面。
+Widget _buildDoudizhu(BuildContext context) => const DoudizhuPage();
 // #endregion
 
 /// 休闲工具主页面。
@@ -348,67 +327,71 @@ class _LeisurePageState extends State<LeisurePage>
     ),
     body: TabBarView(
       controller: _tabs,
-      children: <Widget>[_buildBuiltinGrid(context), _buildHtmlTab(context)],
+      children: <Widget>[_buildBuiltinList(context), _buildHtmlTab(context)],
     ),
   );
 
-  /// 内置小游戏分页：自适应卡片网格，点击压入对应游戏页。
-  Widget _buildBuiltinGrid(BuildContext context) {
+  /// 内置游戏分页：两张带封面插画的大卡片，点击压入对应游戏页。
+  Widget _buildBuiltinList(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return GridView.builder(
-      padding: const EdgeInsets.all(16),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 260,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-        childAspectRatio: 1.18,
-      ),
+    final bool dark = theme.brightness == Brightness.dark;
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       itemCount: _builtinGames.length,
+      separatorBuilder: (BuildContext _, int _) => const SizedBox(height: 14),
       itemBuilder: (BuildContext context, int index) {
         final _BuiltinGame game = _builtinGames[index];
         return Material(
           color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(18),
-          child: InkWell(
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
+            side: AppTheme.cardBorder(theme.colorScheme),
+          ),
+          child: InkWell(
             onTap: () => Navigator.of(context).push<void>(
               MaterialPageRoute<void>(
                 settings: RouteSettings(name: '/tool/leisure/builtin/$index'),
                 builder: game.builder,
               ),
             ),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: game.color.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(game.icon, color: game.color, size: 26),
-                  ),
-                  Column(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                // 封面铺满卡片顶部，宽度撑满、高度固定。
+                SizedBox(
+                  height: 172,
+                  width: double.infinity,
+                  child: CustomPaint(painter: game.cover(dark)),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(game.title, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              game.title,
+                              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _PlayersTag(label: game.players),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
                       Text(
                         game.description,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
@@ -613,6 +596,40 @@ class _LeisurePageState extends State<LeisurePage>
                 ),
         ),
       ],
+    );
+  }
+}
+
+/// 内置游戏卡片右上角的「N 人联机」小标签。
+class _PlayersTag extends StatelessWidget {
+  /// 构造：传入标签文字。
+  const _PlayersTag({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.wifi_tethering, size: 13, color: theme.colorScheme.onPrimaryContainer),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onPrimaryContainer,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
