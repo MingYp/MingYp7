@@ -259,6 +259,7 @@ class ToolboxPreferences {
     this.hdrHighlightsEnabled = true,
     this.hdrDockBrightness = 0.30,
     this.hdrCardBrightness = 0.50,
+    this.dockLensTransparency = 0.80,
   }) : order = List<String>.unmodifiable(
          _normalize(order, appendMissing: true),
        ),
@@ -312,6 +313,9 @@ class ToolboxPreferences {
   /// 玻璃卡片高光亮度 0..1：作用于首页助手卡、二维码卡、对话卡与工具格等玻璃面板。
   final double hdrCardBrightness;
 
+  /// 底栏拖动浮起胶囊的透明度 0..1：1 为最透明（只留折射与高光），0 为近乎不透明的乳白玻璃。
+  final double dockLensTransparency;
+
   /// 纯复制只修改指定字段，操作失败时原快照仍可安全展示。
   ToolboxPreferences copyWith({
     ToolboxAppearance? appearance,
@@ -328,6 +332,7 @@ class ToolboxPreferences {
     bool? hdrHighlightsEnabled,
     double? hdrDockBrightness,
     double? hdrCardBrightness,
+    double? dockLensTransparency,
   }) => ToolboxPreferences(
     appearance: appearance ?? this.appearance,
     layout: layout ?? this.layout,
@@ -343,6 +348,7 @@ class ToolboxPreferences {
     hdrHighlightsEnabled: hdrHighlightsEnabled ?? this.hdrHighlightsEnabled,
     hdrDockBrightness: hdrDockBrightness ?? this.hdrDockBrightness,
     hdrCardBrightness: hdrCardBrightness ?? this.hdrCardBrightness,
+    dockLensTransparency: dockLensTransparency ?? this.dockLensTransparency,
   );
 
   /// 明列版本和合法字段，后续新增工具可由归一化补齐而不重置已有排序。
@@ -364,6 +370,7 @@ class ToolboxPreferences {
     'hdrHighlightsEnabled': hdrHighlightsEnabled,
     'hdrDockBrightness': hdrDockBrightness,
     'hdrCardBrightness': hdrCardBrightness,
+    'dockLensTransparency': dockLensTransparency,
   };
 
   /// 持久化损坏明确抛错，不能静默覆盖无法解读的旧设置。
@@ -481,6 +488,10 @@ class ToolboxPreferences {
     if (rawHdrCard != null && rawHdrCard is! num) {
       throw const FormatException('玻璃卡片高光亮度格式不正确');
     }
+    final Object? rawLensTransparency = json['dockLensTransparency'];
+    if (rawLensTransparency != null && rawLensTransparency is! num) {
+      throw const FormatException('拖动胶囊透明度格式不正确');
+    }
     return ToolboxPreferences(
       appearance: appearance,
       layout: layout,
@@ -500,6 +511,9 @@ class ToolboxPreferences {
       hdrCardBrightness: rawHdrCard == null
           ? 0.50
           : (rawHdrCard as num).toDouble().clamp(0.0, 1.0),
+      dockLensTransparency: rawLensTransparency == null
+          ? 0.80
+          : (rawLensTransparency as num).toDouble().clamp(0.0, 1.0),
     );
   }
 

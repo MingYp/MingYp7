@@ -190,11 +190,12 @@ class _GlassBlobPainter extends CustomPainter {
 // #region HDR 玻璃高光参数
 /// HDR 玻璃高光参数：由壳层从设置注入，玻璃面板与底栏透镜按它调节边缘高光亮度。
 class GlassHdrSpec {
-  /// 构造：总开关 + 底栏亮度 + 玻璃卡片亮度，默认值与设置默认一致。
+  /// 构造：总开关 + 底栏亮度 + 玻璃卡片亮度 + 拖动胶囊透明度，默认值与设置默认一致。
   const GlassHdrSpec({
     this.enabled = true,
     this.dockBrightness = 0.30,
     this.cardBrightness = 0.50,
+    this.lensTransparency = 0.80,
   });
 
   /// 总开关；关闭时所有玻璃元素回到基础高光亮度。
@@ -205,6 +206,9 @@ class GlassHdrSpec {
 
   /// 玻璃卡片高光亮度 0..1（助手卡、二维码卡、对话卡、工具格等）。
   final double cardBrightness;
+
+  /// 底栏拖动浮起胶囊的透明度 0..1：1 最透明，0 近乎不透明。
+  final double lensTransparency;
 }
 
 /// 向下传递 [GlassHdrSpec] 的 InheritedWidget；未提供时回落到默认值。
@@ -225,7 +229,8 @@ class LiquidGlassHdr extends InheritedWidget {
   bool updateShouldNotify(LiquidGlassHdr oldWidget) =>
       oldWidget.spec.enabled != spec.enabled ||
       oldWidget.spec.dockBrightness != spec.dockBrightness ||
-      oldWidget.spec.cardBrightness != spec.cardBrightness;
+      oldWidget.spec.cardBrightness != spec.cardBrightness ||
+      oldWidget.spec.lensTransparency != spec.lensTransparency;
 }
 // #endregion
 
@@ -1233,13 +1238,15 @@ class _SelectionLens extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final BorderRadius borderRadius = BorderRadius.circular(radius);
-    // 透镜玻璃底：只加极淡的暗色（对应 MonetSU 的 onDrawSurface：黑色 3% * progress），
-    // 不铺乳白底，避免把画面洗成一片模糊。
+    // 透镜玻璃底：黑色 3%×progress（对应 MonetSU 的 onDrawSurface）+ 按用户设置的透明度叠白。
+    // 透明度越高（越接近 1）白色越少，胶囊越通透；透明度越低白色越多，趋近乳白玻璃。
+    final double transparency = LiquidGlassHdr.of(context).lensTransparency.clamp(0.0, 1.0);
+    final Color lensTint = Color.alphaBlend(
+      Colors.white.withValues(alpha: (1 - transparency) * 0.70),
+      Colors.black.withValues(alpha: 0.03 * press),
+    );
     final Widget surface = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        color: Colors.black.withValues(alpha: 0.03 * press),
-      ),
+      decoration: BoxDecoration(borderRadius: borderRadius, color: lensTint),
     );
     // 玻璃底：普通模糊（底座已是磨砂玻璃，这里只做很轻的柔化）；无滤镜时只保留淡底色。
     final Widget lensBase = blurFilter == null

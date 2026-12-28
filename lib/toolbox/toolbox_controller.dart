@@ -146,6 +146,12 @@ class ToolboxController extends ChangeNotifier {
         state.copyWith(hdrCardBrightness: value.clamp(0.0, 1.0)),
   );
 
+  /// 保存底栏拖动胶囊透明度（0..1），1 最透明、0 近乎不透明，超界自动收拢。
+  Future<bool> setDockLensTransparency(double value) => _commit(
+    (ToolboxPreferences state) =>
+        state.copyWith(dockLensTransparency: value.clamp(0.0, 1.0)),
+  );
+
   Future<bool> _commit(
     ToolboxPreferences Function(ToolboxPreferences) transform,
   ) {

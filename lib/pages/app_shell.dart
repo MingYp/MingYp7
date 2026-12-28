@@ -99,6 +99,7 @@ class _AppShellState extends State<AppShell> {
                   enabled: prefs.hdrHighlightsEnabled,
                   dockBrightness: prefs.hdrDockBrightness,
                   cardBrightness: prefs.hdrCardBrightness,
+                  lensTransparency: prefs.dockLensTransparency,
                 ),
                 child: child!,
               );

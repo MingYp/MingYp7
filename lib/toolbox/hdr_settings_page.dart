@@ -27,20 +27,23 @@ class HdrSettingsPage extends StatefulWidget {
 
 /// HDR 设置页状态：保存两个滑块的本地显示值，松手或重置时写回控制器。
 class _HdrSettingsPageState extends State<HdrSettingsPage> {
-  // 与领域默认值保持一致：底栏 30%、玻璃卡片 50%。
+  // 与领域默认值保持一致：底栏 30%、玻璃卡片 50%、拖动胶囊透明度 80%。
   static const double _defaultDock = 0.30;
   static const double _defaultCard = 0.50;
+  static const double _defaultTransparency = 0.80;
 
   // 滑块本地显示值：拖动过程中即时跟手，松手才提交保存。
   late double _dock;
   late double _card;
+  late double _transparency;
 
-  /// 从当前偏好初始化两个滑块的显示值。
+  /// 从当前偏好初始化三个滑块的显示值。
   @override
   void initState() {
     super.initState();
     _dock = widget.controller.preferences.hdrDockBrightness;
     _card = widget.controller.preferences.hdrCardBrightness;
+    _transparency = widget.controller.preferences.dockLensTransparency;
   }
 
   /// 重置底栏亮度：本地值与控制器一起回到默认 30%。
@@ -53,6 +56,12 @@ class _HdrSettingsPageState extends State<HdrSettingsPage> {
   Future<void> _resetCard() async {
     setState(() => _card = _defaultCard);
     await widget.controller.setHdrCardBrightness(_defaultCard);
+  }
+
+  /// 重置拖动胶囊透明度：本地值与控制器一起回到默认 80%。
+  Future<void> _resetTransparency() async {
+    setState(() => _transparency = _defaultTransparency);
+    await widget.controller.setDockLensTransparency(_defaultTransparency);
   }
 
   /// 构建总开关、两个亮度滑块与说明文字。
@@ -130,6 +139,25 @@ class _HdrSettingsPageState extends State<HdrSettingsPage> {
                     ),
                   ),
                   const AppCaption('底栏作用于底部导航底座与浮起透镜的边缘高光与色散；玻璃卡片作用于首页助手卡、二维码卡、对话卡与工具格等玻璃面板。'),
+                  const SizedBox(height: 16),
+                  // ── 底栏拖动胶囊：透明度独立于 HDR 总开关 ──
+                  const AppSectionTitle('底栏拖动胶囊'),
+                  const SizedBox(height: 8),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    clipBehavior: Clip.antiAlias,
+                    child: _HdrSliderTile(
+                      title: '拖动胶囊透明度',
+                      value: _transparency,
+                      enabled: ready,
+                      onChanged: (double value) =>
+                          setState(() => _transparency = value),
+                      onChangeEnd: (double value) =>
+                          controller.setDockLensTransparency(value),
+                      onReset: ready ? _resetTransparency : null,
+                    ),
+                  ),
+                  const AppCaption('拖动底栏浮起胶囊时的通透程度：100% 最透明（只留折射与边缘高光），0% 近乎不透明的乳白玻璃。'),
                   // 保存进行中：底部进度条提示正在写入。
                   if (controller.busy)
                     const Padding(
