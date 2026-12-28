@@ -17,43 +17,167 @@ import '../theme/liquid_glass.dart';
 import '../toolbox/toolbox_domain.dart';
 
 // #region 工具图标
-/// 液态玻璃风格的工具图标：圆形淡彩底板 + 同色相图标，对应设计稿的圆形图标底。
+/// 液态玻璃风格的工具图标：像一滴水盖在图标上的水晶围棋棋子。
+///
+/// 结构分三层：底层是带柔和投影的水晶球体底色，中层是工具图标，
+/// 顶层是左上主高光、底部折光月牙与玻璃边缘描边，让图标看起来被水珠盖住。
 class GlassToolIcon extends StatelessWidget {
-  /// 构造：工具 ID 与圆形底板边长。
+  /// 构造：工具 ID 与圆形水晶棋子边长。
   const GlassToolIcon({super.key, required this.toolId, this.size = 46});
 
   /// 工具 ID，与 toolbox_domain 里的 ToolboxTool.id 一致。
   final String toolId;
 
-  /// 圆形底板直径；图标按比例缩放。
+  /// 水晶棋子直径；图标与高光按比例缩放。
   final double size;
 
-  /// 构建圆形淡彩底板与图标。
+  /// 构建带投影、球体渐变、图标与高光描边的水晶棋子。
   @override
   Widget build(BuildContext context) {
     final Brightness brightness = Theme.of(context).colorScheme.brightness;
+    final bool dark = brightness == Brightness.dark;
     final AppToolTint tint = AppTheme.toolTint(toolId, brightness);
+    // 水晶球体：左上偏亮、右下偏深的三段径向渐变，像被光打透的玻璃棋子。
+    final Color base = tint.background;
+    final Color light = Color.alphaBlend(
+      Colors.white.withValues(alpha: dark ? 0.30 : 0.65),
+      base,
+    );
+    final Color deep = Color.alphaBlend(
+      tint.foreground.withValues(alpha: dark ? 0.28 : 0.20),
+      base,
+    );
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        // 顶部略亮的高光渐变让底板更像玻璃珠，而不是一块纯色圆片。
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[
-            Color.alphaBlend(
-              Colors.white.withValues(alpha: brightness == Brightness.dark ? 0.10 : 0.45),
-              tint.background,
+        boxShadow: <BoxShadow>[
+          // 棋子落在底板上的柔和投影，略微向下偏移，让水珠像浮在卡片上。
+          BoxShadow(
+            color: tint.foreground.withValues(alpha: dark ? 0.30 : 0.22),
+            blurRadius: size * 0.22,
+            offset: Offset(0, size * 0.10),
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            // 第一层：水晶球体底色（左上高光 → 淡彩 → 右下深色）。
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(-0.42, -0.52),
+                  radius: 1.05,
+                  colors: <Color>[light, base, deep],
+                  stops: const <double>[0, 0.55, 1],
+                ),
+              ),
             ),
-            tint.background,
+            // 第二层：工具图标，放在水晶球体里面。
+            Center(
+              child: Icon(
+                appToolIcon(toolId),
+                size: size * 0.50,
+                color: tint.foreground,
+              ),
+            ),
+            // 第三层：水滴高光与玻璃边缘，盖在图标上方形成「水珠盖住图标」的观感。
+            IgnorePointer(
+              child: CustomPaint(
+                painter: _CrystalStonePainter(tint: tint, dark: dark),
+              ),
+            ),
           ],
         ),
       ),
-      child: Icon(appToolIcon(toolId), size: size * 0.52, color: tint.foreground),
     );
   }
+}
+
+/// 水晶棋子表面的高光与边缘画法：左上主高光、次高光、底部折光、玻璃边缘与右下内阴影。
+class _CrystalStonePainter extends CustomPainter {
+  /// 构造：当前工具的淡彩色与明暗模式。
+  const _CrystalStonePainter({required this.tint, required this.dark});
+
+  /// 当前工具的淡彩色板，用于描边与内阴影。
+  final AppToolTint tint;
+
+  /// 是否为深色模式，决定高光与描边的透明度。
+  final bool dark;
+
+  /// 按顺序绘制水珠高光、折光月牙、玻璃边缘与内阴影。
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    // 1. 左上主高光：一颗柔边白点，像水珠顶部的反光。
+    final Paint mainHighlight = Paint()
+      ..color = Colors.white.withValues(alpha: dark ? 0.72 : 0.92)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * 0.045);
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(w * 0.33, h * 0.24),
+        width: w * 0.34,
+        height: h * 0.20,
+      ),
+      mainHighlight,
+    );
+    // 2. 次高光：主高光旁的小亮点，增强水珠质感。
+    canvas.drawCircle(
+      Offset(w * 0.56, h * 0.17),
+      w * 0.045,
+      Paint()..color = Colors.white.withValues(alpha: dark ? 0.55 : 0.80),
+    );
+    // 3. 底部折光：沿下缘的一段月牙亮边，模拟光穿过水晶后的折射。
+    final Paint caustic = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.10
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white.withValues(alpha: dark ? 0.26 : 0.42)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, w * 0.06);
+    canvas.drawArc(
+      Rect.fromCircle(center: Offset(w * 0.5, h * 0.5), radius: w * 0.36),
+      0.35,
+      1.1,
+      false,
+      caustic,
+    );
+    // 4. 玻璃边缘：上亮下暗的细描边，把水珠和背景分开。
+    final Paint rim = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[
+          Colors.white.withValues(alpha: dark ? 0.55 : 0.90),
+          Colors.white.withValues(alpha: dark ? 0.10 : 0.25),
+          tint.foreground.withValues(alpha: dark ? 0.35 : 0.28),
+        ],
+        stops: const <double>[0, 0.5, 1],
+      ).createShader(Offset.zero & size);
+    canvas.drawCircle(Offset(w / 2, h / 2), w / 2 - 0.8, rim);
+    // 5. 右下内阴影：让球体看起来有体积，而不是一张平面圆片。
+    final Paint innerShade = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.55, 0.65),
+        radius: 0.7,
+        colors: <Color>[
+          Colors.transparent,
+          tint.foreground.withValues(alpha: dark ? 0.22 : 0.12),
+        ],
+        stops: const <double>[0.45, 1],
+      ).createShader(Offset.zero & size);
+    canvas.drawCircle(Offset(w / 2, h / 2), w / 2, innerShade);
+  }
+
+  /// 工具淡彩色或明暗模式变化时才重绘。
+  @override
+  bool shouldRepaint(_CrystalStonePainter oldDelegate) =>
+      oldDelegate.tint != tint || oldDelegate.dark != dark;
 }
 // #endregion
 

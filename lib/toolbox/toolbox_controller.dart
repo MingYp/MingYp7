@@ -88,6 +88,47 @@ class ToolboxController extends ChangeNotifier {
     );
   }
 
+  /// 更新首页模块显示与顺序；保存成功后首页按新列表重排。
+  Future<bool> setHomeSections(Iterable<String> ids) {
+    // 复制快照后交给 domain 归一化，避免调用方后续改动影响在途提交。
+    final List<String> snapshot = List<String>.of(ids);
+    return _commit(
+      (ToolboxPreferences state) => state.copyWith(homeSections: snapshot),
+    );
+  }
+
+  /// 保存首页常用工具自选并退出默认模式；一次提交保证列表与标记同步生效。
+  Future<bool> setCommonToolsSelection(Iterable<String> ids) {
+    final List<String> snapshot = List<String>.of(ids);
+    return _commit(
+      (ToolboxPreferences state) => state.copyWith(
+        commonTools: snapshot,
+        commonToolsDefault: false,
+      ),
+    );
+  }
+
+  /// 恢复常用工具默认（跟随工具顺序前 6 个），清空自选列表。
+  Future<bool> resetCommonTools() => _commit(
+    (ToolboxPreferences state) =>
+        state.copyWith(commonTools: const <String>[], commonToolsDefault: true),
+  );
+
+  /// 保存首页常用工具列数（2 或 3）；domain 不校验数值，由调用方只传合法值。
+  Future<bool> setHomeToolColumns(int columns) => _commit(
+    (ToolboxPreferences state) => state.copyWith(homeToolColumns: columns),
+  );
+
+  /// 保存首页常用工具展示样式（宫格或卡片）。
+  Future<bool> setHomeToolStyle(ToolboxHomeToolStyle style) => _commit(
+    (ToolboxPreferences state) => state.copyWith(homeToolStyle: style),
+  );
+
+  /// 保存首页问候语自定义称呼；空串表示恢复跟随桌面名称。
+  Future<bool> setHomeGreetingName(String name) => _commit(
+    (ToolboxPreferences state) => state.copyWith(homeGreetingName: name.trim()),
+  );
+
   Future<bool> _commit(
     ToolboxPreferences Function(ToolboxPreferences) transform,
   ) {

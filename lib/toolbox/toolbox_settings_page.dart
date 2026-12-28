@@ -13,6 +13,7 @@ import '../theme/app_widgets.dart';
 import 'toolbox_controller.dart';
 import 'toolbox_domain.dart';
 import 'toolbox_launcher_page.dart';
+import 'home_customization_page.dart';
 import 'app_diagnostics_page.dart';
 import 'local_backup_page.dart';
 import 'storage_management_page.dart';
@@ -152,6 +153,26 @@ class ToolboxSettingsPage extends StatelessWidget {
                     ),
                   ),
                   const AppCaption('仅影响工具箱普通页面。阅读的纸面主题与系统悬浮小窗保持各自设置。'),
+                  const SizedBox(height: _sectionGap),
+                  // ── 首页：模块显示与顺序、常用工具自选、宫格样式、称呼 ──
+                  const AppSectionTitle('首页'),
+                  const SizedBox(height: 8),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      leading: const Icon(Icons.dashboard_customize_outlined),
+                      title: const Text('首页自定义'),
+                      subtitle: const Text('模块显示与顺序、常用工具自选、宫格样式、问候语称呼'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              HomeCustomizationPage(controller: controller),
+                        ),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: _sectionGap),
                   // ── 工具页布局：列表 / 卡片 / 宫格 ──
                   const AppSectionTitle('工具页布局'),

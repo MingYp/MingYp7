@@ -76,6 +76,43 @@ enum ToolboxLayout {
   };
 }
 
+// #region 首页自定义
+/// 首页模块身份：只决定首页展示哪些区块以及上下顺序，不影响工具本身。
+enum ToolboxHomeSection {
+  assistant('assistant', '智能助手主卡', '顶部「MingYp 智能助手」大卡与「开始对话」按钮'),
+  support('support', '赞赏码与好友码', '两张并排二维码卡片与感谢副句'),
+  shortcuts('shortcuts', '快捷操作', '自选的一键操作入口，最多三项'),
+  commonTools('commonTools', '常用工具', '常用工具入口，可自选显示哪些工具');
+
+  /// 构造：稳定身份、中文名与设置页说明。
+  const ToolboxHomeSection(this.id, this.label, this.description);
+
+  /// 存档身份，改文案不影响已保存顺序。
+  final String id;
+
+  /// 首页自定义页显示的中文名。
+  final String label;
+
+  /// 说明这个模块在首页展示什么。
+  final String description;
+}
+
+/// 首页常用工具的展示样式：圆形水晶图标宫格，或带一句话说明的卡片。
+enum ToolboxHomeToolStyle {
+  grid('宫格', '圆形水晶图标 + 名称，紧凑'),
+  cards('卡片', '图标 + 名称 + 一句话说明');
+
+  /// 构造：中文名与说明。
+  const ToolboxHomeToolStyle(this.label, this.description);
+
+  /// 设置页显示的名称。
+  final String label;
+
+  /// 设置页显示的一句话说明。
+  final String description;
+}
+// #endregion
+
 // #region 桌面入口外观
 /// 内置桌面图标。每个值有一个 [id]（下划线风格），它同时是安卓资源名 `ic_launcher_<id>`、
 /// 原生入口别名和预览图文件名，三处靠同一个字符串对应；新增图标时按这个 id 把三处一起加上即可。
@@ -213,15 +250,27 @@ class ToolboxPreferences {
     this.launcher = const ToolboxLauncher(),
     Iterable<String> order = const <String>[],
     Iterable<String> shortcuts = const <String>[],
+    Iterable<String>? homeSections,
+    Iterable<String>? commonTools,
+    this.commonToolsDefault = true,
+    this.homeToolColumns = 3,
+    this.homeToolStyle = ToolboxHomeToolStyle.grid,
+    this.homeGreetingName = '',
   }) : order = List<String>.unmodifiable(
          _normalize(order, appendMissing: true),
        ),
-       shortcuts = List<String>.unmodifiable(normalizeHomeShortcuts(shortcuts));
+       shortcuts = List<String>.unmodifiable(normalizeHomeShortcuts(shortcuts)),
+       homeSections = List<String>.unmodifiable(
+         _normalizeHomeSections(homeSections),
+       ),
+       commonTools = List<String>.unmodifiable(
+         _normalizeCommonTools(commonTools),
+       );
 
   /// 默认跟随系统，不影响阅读页独立的纸面主题。
   final ToolboxAppearance appearance;
 
-  /// 首页入口的排列方式；默认单列列表，用户在首页菜单或设置页切换后保存。
+  /// 工具页入口的排列方式；默认单列列表，用户在工具页菜单或设置页切换后保存。
   final ToolboxLayout layout;
 
   /// 桌面图标与名称；默认是内置图标加应用默认名称。
@@ -233,6 +282,24 @@ class ToolboxPreferences {
   /// 用户自选的首页快捷动作身份；默认空表示不显示快捷区。
   final List<String> shortcuts;
 
+  /// 首页展示哪些模块以及上下顺序（存 [ToolboxHomeSection.id]）；空列表表示首页不展示任何模块。
+  final List<String> homeSections;
+
+  /// 首页常用工具自选列表（存工具 ID）；显示顺序跟随 [order]。
+  final List<String> commonTools;
+
+  /// 常用工具是否仍为默认（跟随工具顺序取前 6 个）；用户自选后为 false。
+  final bool commonToolsDefault;
+
+  /// 首页常用工具宫格列数，仅允许 2 或 3。
+  final int homeToolColumns;
+
+  /// 首页常用工具展示样式：宫格或卡片。
+  final ToolboxHomeToolStyle homeToolStyle;
+
+  /// 首页问候语自定义称呼；空串表示跟随桌面名称（未设置则用 MingYp）。
+  final String homeGreetingName;
+
   /// 纯复制只修改指定字段，操作失败时原快照仍可安全展示。
   ToolboxPreferences copyWith({
     ToolboxAppearance? appearance,
@@ -240,12 +307,24 @@ class ToolboxPreferences {
     ToolboxLauncher? launcher,
     Iterable<String>? order,
     Iterable<String>? shortcuts,
+    Iterable<String>? homeSections,
+    Iterable<String>? commonTools,
+    bool? commonToolsDefault,
+    int? homeToolColumns,
+    ToolboxHomeToolStyle? homeToolStyle,
+    String? homeGreetingName,
   }) => ToolboxPreferences(
     appearance: appearance ?? this.appearance,
     layout: layout ?? this.layout,
     launcher: launcher ?? this.launcher,
     order: order ?? this.order,
     shortcuts: shortcuts ?? this.shortcuts,
+    homeSections: homeSections ?? this.homeSections,
+    commonTools: commonTools ?? this.commonTools,
+    commonToolsDefault: commonToolsDefault ?? this.commonToolsDefault,
+    homeToolColumns: homeToolColumns ?? this.homeToolColumns,
+    homeToolStyle: homeToolStyle ?? this.homeToolStyle,
+    homeGreetingName: homeGreetingName ?? this.homeGreetingName,
   );
 
   /// 明列版本和合法字段，后续新增工具可由归一化补齐而不重置已有排序。
@@ -256,6 +335,13 @@ class ToolboxPreferences {
     'launcher': launcher.toJson(),
     'order': order,
     'shortcuts': shortcuts,
+    // 首页自定义字段都是后加的：旧版本读新存档会忽略这些键，因此版本号保持 1。
+    'homeSections': homeSections,
+    'commonTools': commonTools,
+    'commonToolsDefault': commonToolsDefault,
+    'homeToolColumns': homeToolColumns,
+    'homeToolStyle': homeToolStyle.name,
+    'homeGreetingName': homeGreetingName,
   };
 
   /// 持久化损坏明确抛错，不能静默覆盖无法解读的旧设置。
@@ -304,12 +390,74 @@ class ToolboxPreferences {
         shortcuts.any((dynamic id) => id is! String)) {
       throw const FormatException('工具入口身份格式不正确');
     }
+    // 首页模块列表是后加字段：旧存档没有时保持 null，由构造器补成全部模块。
+    final Object? rawSections = json['homeSections'];
+    final List<String>? homeSections;
+    if (rawSections == null) {
+      homeSections = null;
+    } else if (rawSections is List) {
+      // 模块身份必须是字符串，混入其它类型说明存档损坏，明确报错不静默丢弃。
+      if (rawSections.any((dynamic id) => id is! String)) {
+        throw const FormatException('首页模块设置格式不正确');
+      }
+      homeSections = rawSections.cast<String>();
+    } else {
+      throw const FormatException('首页模块设置格式不正确');
+    }
+    // 常用工具自选列表同样为后加字段：旧存档没有时保持 null，由构造器归一化为空表。
+    final Object? rawCommonTools = json['commonTools'];
+    final List<String>? commonTools;
+    if (rawCommonTools == null) {
+      commonTools = null;
+    } else if (rawCommonTools is List) {
+      if (rawCommonTools.any((dynamic id) => id is! String)) {
+        throw const FormatException('常用工具设置格式不正确');
+      }
+      commonTools = rawCommonTools.cast<String>();
+    } else {
+      throw const FormatException('常用工具设置格式不正确');
+    }
+    // 其余首页自定义字段缺省时取默认值；有值但认不出来时明确报错，不悄悄改写。
+    final Object? rawCommonToolsDefault = json['commonToolsDefault'];
+    if (rawCommonToolsDefault != null && rawCommonToolsDefault is! bool) {
+      throw const FormatException('常用工具默认设置格式不正确');
+    }
+    final Object? rawColumns = json['homeToolColumns'];
+    final int homeToolColumns;
+    if (rawColumns == null) {
+      homeToolColumns = 3;
+    } else if (rawColumns == 2 || rawColumns == 3) {
+      homeToolColumns = rawColumns as int;
+    } else {
+      throw const FormatException('首页宫格列数无法识别');
+    }
+    final Object? rawStyle = json['homeToolStyle'];
+    final ToolboxHomeToolStyle homeToolStyle;
+    if (rawStyle == null) {
+      homeToolStyle = ToolboxHomeToolStyle.grid;
+    } else {
+      homeToolStyle = switch (rawStyle) {
+        'grid' => ToolboxHomeToolStyle.grid,
+        'cards' => ToolboxHomeToolStyle.cards,
+        _ => throw const FormatException('首页展示样式无法识别'),
+      };
+    }
+    final Object? rawGreetingName = json['homeGreetingName'];
+    if (rawGreetingName != null && rawGreetingName is! String) {
+      throw const FormatException('首页称呼格式不正确');
+    }
     return ToolboxPreferences(
       appearance: appearance,
       layout: layout,
       launcher: launcher,
       order: order.cast<String>(),
       shortcuts: shortcuts.cast<String>(),
+      homeSections: homeSections,
+      commonTools: commonTools,
+      commonToolsDefault: rawCommonToolsDefault != false,
+      homeToolColumns: homeToolColumns,
+      homeToolStyle: homeToolStyle,
+      homeGreetingName: rawGreetingName == null ? '' : rawGreetingName as String,
     );
   }
 
@@ -330,6 +478,38 @@ class ToolboxPreferences {
       for (final ToolboxTool tool in toolboxTools) {
         if (seen.add(tool.id)) result.add(tool.id);
       }
+    }
+    return result;
+  }
+
+  // 归一化首页模块：旧存档（null）默认展示全部模块；显式空列表表示首页不展示任何模块。
+  static List<String> _normalizeHomeSections(Iterable<String>? ids) {
+    if (ids == null) {
+      return ToolboxHomeSection.values
+          .map((ToolboxHomeSection section) => section.id)
+          .toList();
+    }
+    final Set<String> valid = ToolboxHomeSection.values
+        .map((ToolboxHomeSection section) => section.id)
+        .toSet();
+    final Set<String> seen = <String>{};
+    final List<String> result = <String>[];
+    for (final String id in ids) {
+      if (valid.contains(id) && seen.add(id)) result.add(id);
+    }
+    return result;
+  }
+
+  // 归一化常用工具自选：只保留合法工具 ID 并去重，显示顺序由工具顺序决定。
+  static List<String> _normalizeCommonTools(Iterable<String>? ids) {
+    if (ids == null) return const <String>[];
+    final Set<String> valid = toolboxTools
+        .map((ToolboxTool tool) => tool.id)
+        .toSet();
+    final Set<String> seen = <String>{};
+    final List<String> result = <String>[];
+    for (final String id in ids) {
+      if (valid.contains(id) && seen.add(id)) result.add(id);
     }
     return result;
   }

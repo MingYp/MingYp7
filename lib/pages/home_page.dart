@@ -85,11 +85,29 @@ class HomePage extends StatelessWidget {
         // 按归一化偏好顺序取工具，展示顺序不改变工具身份与入口。
         for (final String id in preferences.order) tools[id]!,
       ];
-      // 问候语中的名字取桌面名称设置，没自定义时沿用应用默认名 MingYp。
-      final String name = preferences.launcher.displayName.isEmpty
-          ? 'MingYp'
-          : preferences.launcher.displayName;
       final LiquidGlassPalette palette = LiquidGlassPalette.of(context);
+      // 问候语称呼优先用首页自定义称呼，其次桌面名称，最后默认 MingYp。
+      final String customName = preferences.homeGreetingName.trim();
+      final String name = customName.isNotEmpty
+          ? customName
+          : (preferences.launcher.displayName.isEmpty
+                ? 'MingYp'
+                : preferences.launcher.displayName);
+      // 按用户自定义的模块顺序组装首页区块；未选中的模块不生成。
+      final List<Widget> sections = <Widget>[
+        for (final String id in preferences.homeSections)
+          switch (id) {
+            'assistant' => _AssistantHeroCard(onOpenChat: onOpenChat),
+            'support' => const _SupportQrRow(),
+            'shortcuts' => _buildShortcutsSection(context, preferences, palette),
+            'commonTools' => _buildCommonToolsSection(
+              context,
+              ordered,
+              preferences,
+            ),
+            _ => const SizedBox.shrink(),
+          },
+      ];
       return SafeArea(
         bottom: false,
         child: LayoutBuilder(
@@ -136,11 +154,6 @@ class HomePage extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 14),
-                        _AssistantHeroCard(onOpenChat: onOpenChat),
-                        const SizedBox(height: 16),
-                        // 两张码卡与感谢副句：保留原有点击放大预览、保存相册能力。
-                        const _SupportQrRow(),
-                        const SizedBox(height: 22),
                         // 设置读取失败：工具仍可打开，但要说明设置没保存成功、
                         // 且不会覆盖原数据；未成功加载时给重试。
                         if (settings.error != null) ...<Widget>[
@@ -161,75 +174,21 @@ class HomePage extends StatelessWidget {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 14),
                         ],
-                        // 自选快捷动作：用户未选择时不占首屏，入口始终在快捷区标题旁。
-                        if (preferences.shortcuts.isNotEmpty) ...<Widget>[
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              const AppSectionTitle('快捷操作'),
-                              TextButton.icon(
-                                onPressed: settings.loaded && !settings.busy
-                                    ? () => _editShortcuts(context)
-                                    : null,
-                                icon: const Icon(Icons.edit_outlined, size: 18),
-                                label: const Text('自选'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          // 按保存顺序展示动作，点击直接进入目标操作而非仅打开工具首页。
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: <Widget>[
-                              for (final String id in preferences.shortcuts)
-                                ActionChip(
-                                  avatar: Icon(
-                                    toolboxShortcutIcon(id),
-                                    size: 18,
-                                    color: palette.accent,
-                                  ),
-                                  label: Text(homeShortcutForId(id)!.label),
-                                  backgroundColor: palette.glassSolid,
-                                  side: BorderSide(color: palette.rimInner),
-                                  onPressed: () => openToolboxShortcut(
-                                    context,
-                                    homeShortcutForId(id)!,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 20),
+                        // 按用户自定义的顺序与显隐渲染各模块，模块之间统一留 18 间距。
+                        for (int index = 0; index < sections.length; index++) ...<Widget>[
+                          if (index > 0) const SizedBox(height: 18),
+                          sections[index],
                         ],
-                        // 常用工具标题行：右侧「全部工具」切到工具 Tab 看完整列表与排序。
-                        Row(
-                          children: <Widget>[
-                            const Expanded(child: AppSectionTitle('常用工具')),
-                            TextButton(
-                              onPressed: onOpenTools,
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Text('全部工具'),
-                                  Icon(Icons.chevron_right, size: 18),
-                                ],
-                              ),
+                        // 全部模块都隐藏时给一句提示，避免首页看起来像坏掉。
+                        if (sections.isEmpty)
+                          Text(
+                            '首页模块已全部隐藏，可在「我的 → 首页自定义」里重新打开。',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: palette.textSecondary,
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        // 常用工具固定三列宫格，只取偏好顺序前 6 项，剩余入口在工具 Tab。
-                        ToolboxToolRows(
-                          columns: 3,
-                          gap: 10,
-                          tools: ordered.take(_commonToolCount).toList(),
-                          builder: (ToolboxTool tool) => ToolboxToolTile(
-                            tool: tool,
-                            onOpen: () => openToolboxTool(context, tool),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -241,6 +200,129 @@ class HomePage extends StatelessWidget {
       );
     },
   );
+
+  /// 首页「快捷操作」区块：标题、自选入口与快捷动作胶囊；未选择时给出提示。
+  Widget _buildShortcutsSection(
+    BuildContext context,
+    ToolboxPreferences preferences,
+    LiquidGlassPalette palette,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            const AppSectionTitle('快捷操作'),
+            TextButton.icon(
+              onPressed: settings.loaded && !settings.busy
+                  ? () => _editShortcuts(context)
+                  : null,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('自选'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        if (preferences.shortcuts.isEmpty)
+          // 用户打开快捷区但还没选动作时给出引导，不显示空白区块。
+          Text(
+            '还没有快捷操作，点右上角「自选」挑几个常用动作。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: palette.textSecondary,
+            ),
+          )
+        else
+          // 按保存顺序展示动作，点击直接进入目标操作而非仅打开工具首页。
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final String id in preferences.shortcuts)
+                ActionChip(
+                  avatar: Icon(
+                    toolboxShortcutIcon(id),
+                    size: 18,
+                    color: palette.accent,
+                  ),
+                  label: Text(homeShortcutForId(id)!.label),
+                  backgroundColor: palette.glassSolid,
+                  side: BorderSide(color: palette.rimInner),
+                  onPressed: () => openToolboxShortcut(
+                    context,
+                    homeShortcutForId(id)!,
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  /// 首页「常用工具」区块：标题、全部工具入口与按偏好展示的工具宫格/卡片。
+  Widget _buildCommonToolsSection(
+    BuildContext context,
+    List<ToolboxTool> ordered,
+    ToolboxPreferences preferences,
+  ) {
+    // 默认跟随工具顺序取前 6 个；自选后按选择过滤，显示顺序仍跟随工具顺序。
+    final List<ToolboxTool> shown;
+    if (preferences.commonToolsDefault) {
+      shown = ordered.take(_commonToolCount).toList();
+    } else {
+      final Set<String> picked = preferences.commonTools.toSet();
+      shown = ordered
+          .where((ToolboxTool tool) => picked.contains(tool.id))
+          .toList();
+    }
+    final LiquidGlassPalette palette = LiquidGlassPalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        // 标题行右侧「全部工具」切到工具 Tab 看完整列表与排序。
+        Row(
+          children: <Widget>[
+            const Expanded(child: AppSectionTitle('常用工具')),
+            TextButton(
+              onPressed: onOpenTools,
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('全部工具'),
+                  Icon(Icons.chevron_right, size: 18),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (shown.isEmpty)
+          // 用户把所有常用工具都取消时给出去设置里挑选的引导。
+          Text(
+            '还没有选择常用工具，可在「我的 → 首页自定义」里挑选。',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: palette.textSecondary,
+            ),
+          )
+        else
+          ToolboxToolRows(
+            columns: preferences.homeToolColumns,
+            gap: 10,
+            tools: shown,
+            builder: (ToolboxTool tool) =>
+                preferences.homeToolStyle == ToolboxHomeToolStyle.grid
+                ? ToolboxToolTile(
+                    tool: tool,
+                    onOpen: () => openToolboxTool(context, tool),
+                  )
+                : ToolboxToolCard(
+                    tool: tool,
+                    onOpen: () => openToolboxTool(context, tool),
+                  ),
+          ),
+      ],
+    );
+  }
 }
 // #endregion
 

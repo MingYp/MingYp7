@@ -11,9 +11,13 @@
 //       颜色只从本文件令牌与 Theme 取，不在业务页面写死具体色值。
 // ─────────────────────────────────────────────────────────────
 
-import 'dart:ui' show ImageFilter;
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show FragmentProgram, FragmentShader, ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
 
 // #region 视觉令牌
 /// 液态玻璃在浅色/深色主题下的配色令牌；页面只读取令牌，不各自写死颜色。
@@ -408,10 +412,15 @@ class GlassNavItem {
   final String label;
 }
 
-/// 悬浮液态玻璃胶囊导航栏：半透明磨砂底 + 选中胶囊滑动动画。
+/// 悬浮液态玻璃胶囊导航栏：对齐 MonetSU / iOS Liquid Glass 的交互与动效。
 ///
-/// 高度固定 68，调用方负责外层左右留白与底部安全区。
-class GlassPillNavBar extends StatelessWidget {
+/// - 点按：选中胶囊用弹簧滑到目标项，不浮起；
+/// - 按住 ≥120ms 或横向拖动：选中胶囊「浮起」放大成折射透镜（56→78 高），
+///   跟手拖动并按速度横向拉伸，松手后弹簧吸附最近一项再回落；
+/// - 浮起时用背景模糊 + 透镜着色器（设备支持时）模拟折射与色散，不支持则退回纯模糊。
+///
+/// 组件高度固定 78（胶囊 64 + 上下各 7 浮起余量），调用方负责左右留白与底部安全区。
+class GlassPillNavBar extends StatefulWidget {
   /// 构造：导航项、当前下标与切换回调。
   const GlassPillNavBar({
     super.key,
@@ -429,141 +438,699 @@ class GlassPillNavBar extends StatelessWidget {
   /// 点击某项后的回调。
   final ValueChanged<int> onSelected;
 
-  /// 构建胶囊玻璃底、滑动选中块与四个导航按钮。
+  /// 创建导航栏状态。
+  @override
+  State<GlassPillNavBar> createState() => _GlassPillNavBarState();
+}
+
+/// 导航栏状态：维护选中位置、按压浮起、拖动速度三组弹簧动画与透镜着色器。
+class _GlassPillNavBarState extends State<GlassPillNavBar>
+    with TickerProviderStateMixin {
+  // 尺寸常量对齐 MonetSU：胶囊底座 64、内边距 4、选中胶囊 56，浮起后放大到 78 高。
+  static const double _dockHeight = 64;
+  static const double _pillHeight = 56;
+  static const double _dockInset = 4;
+  static const double _overhang = 12;
+  static const double _liftScale = 78 / 56;
+  static const double _totalHeight = 78;
+
+  // 选中位置（单位：Tab 下标，可连续取 0..n-1）的弹簧控制器。
+  late final AnimationController _valueCtrl;
+  // 浮起进度 0..1：按压时升到 1，松手回落。
+  late final AnimationController _pressCtrl;
+  // 拖动速度衰减控制器：驱动胶囊横向/纵向拉伸并自然回弹。
+  late final AnimationController _velocityCtrl;
+
+  // 透镜着色器程序：仅 Impeller 支持 ImageFilter.shader 时加载，失败退回纯模糊。
+  FragmentProgram? _lensProgram;
+
+  // 长按 120ms 后才浮起，快速点按只滑动不浮起。
+  Timer? _liftTimer;
+
+  // 是否正在横向拖动：拖动期间位置完全跟手，不让外部下标变化打断。
+  bool _dragging = false;
+  double _dragStartValue = 0;
+  double _dragStartX = 0;
+
+  // 拖动时的速度采样（tab 单位/秒），用于计算胶囊的液态拉伸。
+  double _velocity = 0;
+  double _lastSampleValue = 0;
+  DateTime _lastSampleTime = DateTime.now();
+
+  // 指针在组件内的位置：浮起时在胶囊上显示跟随指针的白色高光。
+  Offset? _pointerLocal;
+
+  // 等待位置接近目标时自动回落的目标值；NaN 表示当前不需要回落。
+  double _releaseTarget = double.nan;
+
+  // 本组件主动通知父级切换的目标下标，用来区分「自己点的」与「外部切换的 Tab」。
+  int? _lastNotifiedIndex;
+
+  /// 初始化三组弹簧控制器、监听器与透镜着色器加载。
+  @override
+  void initState() {
+    super.initState();
+    _valueCtrl = AnimationController.unbounded(vsync: this)
+      ..value = widget.selectedIndex.toDouble()
+      ..addListener(_onValueTick);
+    _pressCtrl = AnimationController.unbounded(vsync: this)
+      ..value = 0
+      ..addListener(_onPressTick);
+    _velocityCtrl = AnimationController.unbounded(vsync: this)
+      ..value = 0
+      ..addListener(_onVelocityTick);
+    unawaited(_loadLensProgram());
+  }
+
+  /// 着色器只加载一次；非 Impeller 或加载失败时保持为 null，走纯模糊降级。
+  Future<void> _loadLensProgram() async {
+    // 引擎不支持 ImageFilter.shader 时不必加载资源。
+    if (!ImageFilter.isShaderFilterSupported) return;
+    try {
+      final FragmentProgram program = await FragmentProgram.fromAsset(
+        'shaders/lens.frag',
+      );
+      // 页面已销毁时丢弃结果，避免对已卸载 State 调用 setState。
+      if (!mounted) return;
+      setState(() => _lensProgram = program);
+    } catch (error) {
+      // 着色器异常只记录日志并退回纯模糊，不影响导航栏可用性。
+      debugPrint('液态玻璃透镜着色器加载失败：$error');
+    }
+  }
+
+  /// 把阻尼比与刚度换算成 Flutter 的弹簧描述（质量固定为 1）。
+  SpringDescription _spring(double dampingRatio, double stiffness) =>
+      SpringDescription(
+        mass: 1,
+        stiffness: stiffness,
+        damping: 2 * dampingRatio * math.sqrt(stiffness),
+      );
+
+  /// 位置弹簧监听：接近目标时提前释放浮起，并触发重绘。
+  void _onValueTick() {
+    // 位置进入目标 2.5% 以内时开始回落，避免胶囊到站后还长时间悬着。
+    if (!_releaseTarget.isNaN &&
+        (_valueCtrl.value - _releaseTarget).abs() < 0.025) {
+      _releaseTarget = double.nan;
+      _setPress(0, pressing: false);
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// 浮起进度变化时重绘（缩放、模糊、高光都跟随进度）。
+  void _onPressTick() {
+    if (mounted) setState(() {});
+  }
+
+  /// 速度衰减时同步拉伸量并重绘。
+  void _onVelocityTick() {
+    _velocity = _velocityCtrl.value;
+    if (mounted) setState(() {});
+  }
+
+  /// 启动位置弹簧动画；releaseAfter 为 true 时在接近或到达目标后自动回落浮起。
+  void _animateValueTo(
+    double target, {
+    double dampingRatio = 0.82,
+    double stiffness = 590,
+    bool releaseAfter = false,
+  }) {
+    final TickerFuture future = _valueCtrl.animateWith(
+      SpringSimulation(
+        _spring(dampingRatio, stiffness),
+        _valueCtrl.value,
+        target,
+        0,
+      ),
+    );
+    if (!releaseAfter) return;
+    _releaseTarget = target;
+    // 弹簧自然结束仍没触发阈值时兜底释放，防止胶囊一直停在浮起态。
+    unawaited(
+      future.then((void _) {
+        if (!mounted || _releaseTarget != target) return;
+        _releaseTarget = double.nan;
+        _setPress(0, pressing: false);
+      }).catchError((Object _) {
+        // 被新的手势动画打断时由新手势接管，不重复释放。
+      }),
+    );
+  }
+
+  /// 切换浮起弹簧：按压用更硬更弹的弹簧，松手用更软的回弹。
+  void _setPress(double target, {required bool pressing}) {
+    _pressCtrl.animateWith(
+      SpringSimulation(
+        _spring(pressing ? 0.92 : 0.76, pressing ? 1450 : 460),
+        _pressCtrl.value,
+        target,
+        0,
+      ),
+    );
+  }
+
+  /// 选中某个 Tab：通知父级切换，并让选中胶囊弹簧滑过去。
+  void _selectIndex(int target) {
+    // 只在真正换 Tab 时给一次轻触反馈。
+    if (target != widget.selectedIndex) {
+      HapticFeedback.selectionClick();
+      _lastNotifiedIndex = target;
+      widget.onSelected(target);
+    }
+    _animateValueTo(target.toDouble());
+  }
+
+  /// 父级从外部切 Tab（首页按钮等）时，胶囊也要跟过去；自己点的已经在上面处理过。
+  @override
+  void didUpdateWidget(GlassPillNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selectedIndex != oldWidget.selectedIndex && !_dragging) {
+      // 自己通知的切换已经启动过动画，不重复启动。
+      if (widget.selectedIndex != _lastNotifiedIndex) {
+        _animateValueTo(widget.selectedIndex.toDouble());
+      }
+      _lastNotifiedIndex = null;
+    }
+  }
+
+  /// 按下：记录指针位置并启动 120ms 长按计时，到点后浮起透镜。
+  void _handleTapDown(TapDownDetails details) {
+    _pointerLocal = details.localPosition;
+    _liftTimer?.cancel();
+    _liftTimer = Timer(const Duration(milliseconds: 120), () {
+      // 拖动已经开始或页面已销毁时不再单独浮起。
+      if (!mounted || _dragging) return;
+      _setPress(1, pressing: true);
+      HapticFeedback.lightImpact();
+    });
+  }
+
+  /// 抬起：取消长按计时，按下的位置决定目标 Tab；若已浮起先回落。
+  void _handleTapUp(TapUpDetails details, double tabWidth) {
+    _liftTimer?.cancel();
+    _liftTimer = null;
+    final int count = widget.items.length;
+    final int target = count == 0
+        ? 0
+        : ((details.localPosition.dx - _dockInset) / tabWidth)
+              .floor()
+              .clamp(0, count - 1);
+    if (_pressCtrl.value > 0.01) _setPress(0, pressing: false);
+    _pointerLocal = null;
+    _selectIndex(target);
+  }
+
+  /// 点按被拖动手势取消：只取消计时与浮起，不切换 Tab。
+  void _handleTapCancel() {
+    _liftTimer?.cancel();
+    _liftTimer = null;
+    if (!_dragging && _pressCtrl.value > 0.01) _setPress(0, pressing: false);
+    _pointerLocal = null;
+  }
+
+  /// 横向拖动开始：立即浮起，记录起点并清零速度采样。
+  void _onDragStart(DragStartDetails details, double tabWidth) {
+    _liftTimer?.cancel();
+    _liftTimer = null;
+    _dragging = true;
+    _releaseTarget = double.nan;
+    _dragStartValue = _valueCtrl.value;
+    _dragStartX = details.globalPosition.dx;
+    _pointerLocal = details.localPosition;
+    _lastSampleValue = _valueCtrl.value;
+    _lastSampleTime = DateTime.now();
+    _velocity = 0;
+    _velocityCtrl.stop();
+    _setPress(1, pressing: true);
+    HapticFeedback.lightImpact();
+  }
+
+  /// 横向拖动中：位置跟手，速度低通平滑后驱动胶囊液态拉伸。
+  void _onDragUpdate(DragUpdateDetails details, double tabWidth) {
+    final int count = widget.items.length;
+    if (count == 0) return;
+    final double dx = details.globalPosition.dx - _dragStartX;
+    final double raw = (_dragStartValue + dx / tabWidth).clamp(
+      0.0,
+      (count - 1).toDouble(),
+    );
+    _valueCtrl.value = raw;
+    _pointerLocal = details.localPosition;
+    // 速度采样换算成 tab 单位/秒，再做低通平滑避免拉伸抖动。
+    final DateTime now = DateTime.now();
+    final int dtUs = now.difference(_lastSampleTime).inMicroseconds;
+    if (dtUs > 0) {
+      final double instVel = (raw - _lastSampleValue) / (dtUs / 1e6);
+      _velocity = _velocity * 0.7 + instVel * 0.3;
+      _lastSampleValue = raw;
+      _lastSampleTime = now;
+    }
+    setState(() {});
+  }
+
+  /// 横向拖动结束：吸附最近一项并让速度弹簧归零，位置接近后胶囊回落。
+  void _onDragEnd() {
+    _dragging = false;
+    final int count = widget.items.length;
+    final int target = count == 0
+        ? 0
+        : _valueCtrl.value.round().clamp(0, count - 1);
+    if (target != widget.selectedIndex) {
+      HapticFeedback.selectionClick();
+      _lastNotifiedIndex = target;
+      widget.onSelected(target);
+    }
+    _animateValueTo(target.toDouble(), releaseAfter: true);
+    _decayVelocity();
+  }
+
+  /// 拖动被取消：位置退回当前选中项并让速度归零。
+  void _onDragCancel() {
+    _dragging = false;
+    _releaseTarget = widget.selectedIndex.toDouble();
+    _animateValueTo(widget.selectedIndex.toDouble(), releaseAfter: true);
+    _decayVelocity();
+  }
+
+  /// 让拖动速度按软弹簧衰减到 0，使拉伸自然回弹。
+  void _decayVelocity() {
+    _velocityCtrl.value = _velocity;
+    _velocityCtrl.animateWith(
+      SpringSimulation(_spring(0.5, 300), _velocity, 0, 0),
+    );
+  }
+
+  /// 构建底座、选中胶囊透镜与图标按钮三层，并接管点按/长按/横向拖动。
   @override
   Widget build(BuildContext context) {
     final LiquidGlassPalette palette = LiquidGlassPalette.of(context);
-    final BorderRadius radius = BorderRadius.circular(34);
-    // 选中块的水平对齐值：-1 最左、1 最右，按当前下标线性映射。
-    final double alignmentX = items.length <= 1
-        ? 0
-        : -1 + 2 * selectedIndex / (items.length - 1);
+    final int count = widget.items.length;
+    return SizedBox(
+      height: _totalHeight,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final double dockWidth = constraints.maxWidth;
+          final double tabWidth = count == 0
+              ? dockWidth
+              : (dockWidth - _dockInset * 2) / count;
+          final double value = count == 0
+              ? 0
+              : _valueCtrl.value.clamp(0.0, (count - 1).toDouble());
+          final double press = _pressCtrl.value.clamp(0.0, 1.0);
+          // 浮起前 4% 不动，随后到 52% 之间渐显透镜，避免刚按下就突然变模糊。
+          final double lensBlend = ((press - 0.04) / 0.48).clamp(0.0, 1.0);
+          // 速度拉伸公式对齐 MonetSU：横向最多 ±20%，纵向最多 ±5%。
+          final double horizontalStretch =
+              1 / (1 - (_velocity / 10 * 0.75).clamp(-0.2, 0.2));
+          final double verticalStretch =
+              1 - (_velocity / 10 * 0.25).clamp(-0.2, 0.2);
+          final double baseScale = 1 + (_liftScale - 1) * press;
+          final double pillLeft = _dockInset + value * tabWidth;
+          // 浮起放大不能超出底座左右各 12dp 的溢出范围，按剩余空间限制最大横向倍数。
+          final double room = math
+              .min(pillLeft + _overhang, dockWidth + _overhang - pillLeft - tabWidth)
+              .clamp(0.0, double.infinity);
+          final double maxScale = 1 + 2 * room / math.max(1, tabWidth);
+          final double scaleX = (baseScale * (1 + (horizontalStretch - 1) * press))
+              .clamp(1.0, maxScale);
+          final double scaleY = (baseScale * (1 + (verticalStretch - 1) * press))
+              .clamp(1.0, _liftScale);
+          // 指针相对选中胶囊左上角的偏移，用于浮起时的反光光斑。
+          final Offset? highlight = _pointerLocal == null
+              ? null
+              : _pointerLocal! - Offset(pillLeft, 7 + _dockInset);
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: _handleTapDown,
+            onTapUp: (TapUpDetails d) => _handleTapUp(d, tabWidth),
+            onTapCancel: _handleTapCancel,
+            onHorizontalDragStart: (DragStartDetails d) => _onDragStart(d, tabWidth),
+            onHorizontalDragUpdate: (DragUpdateDetails d) => _onDragUpdate(d, tabWidth),
+            onHorizontalDragEnd: (DragEndDetails _) => _onDragEnd(),
+            onHorizontalDragCancel: _onDragCancel,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                // 第一层：磨砂胶囊底座，固定 64 高居中，上下各留 7 给浮起胶囊溢出。
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 7,
+                  height: _dockHeight,
+                  child: GlassPanel(
+                    blur: true,
+                    blurSigma: 22,
+                    borderRadius: _dockHeight / 2,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+                // 第二层：选中胶囊；静止时只是一层淡高亮，浮起后放大成液态玻璃透镜。
+                Positioned(
+                  left: pillLeft,
+                  top: 7 + _dockInset,
+                  width: tabWidth,
+                  height: _pillHeight,
+                  child: Transform.scale(
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    child: _SelectionLens(
+                      palette: palette,
+                      press: press,
+                      lensBlend: lensBlend,
+                      program: _lensProgram,
+                      highlight: highlight,
+                    ),
+                  ),
+                ),
+                // 第三层：图标与文字画在胶囊之上保持清晰；最靠近胶囊的一项随浮起放大。
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 7,
+                  height: _dockHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.all(_dockInset),
+                    child: Row(
+                      children: <Widget>[
+                        for (int index = 0; index < count; index++)
+                          Expanded(
+                            child: Builder(
+                              builder: (BuildContext _) {
+                                // 离选中位置越近越接近强调色，胶囊滑动时颜色跟着渐变。
+                                final double near =
+                                    (1 - (value - index).abs()).clamp(0.0, 1.0);
+                                final bool active =
+                                    index == widget.selectedIndex ||
+                                    (press > 0.05 && near > 0.5);
+                                return _GlassNavButton(
+                                  item: widget.items[index],
+                                  selected: index == widget.selectedIndex,
+                                  active: active,
+                                  colorT: near,
+                                  scale: 1 + 0.2 * press * near,
+                                  onTap: () => _selectIndex(index),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// 释放三组动画控制器与长按计时器，避免内存泄漏与迟到回调。
+  @override
+  void dispose() {
+    _liftTimer?.cancel();
+    _valueCtrl.dispose();
+    _pressCtrl.dispose();
+    _velocityCtrl.dispose();
+    super.dispose();
+  }
+}
+
+/// 选中胶囊：静止是半透明高亮，浮起后过渡为带模糊/折射的液态玻璃透镜。
+class _SelectionLens extends StatelessWidget {
+  /// 构造：当前主题令牌、浮起进度、透镜混合度、着色器程序与指针高光位置。
+  const _SelectionLens({
+    required this.palette,
+    required this.press,
+    required this.lensBlend,
+    required this.program,
+    required this.highlight,
+  });
+
+  /// 当前明暗主题的液态玻璃令牌。
+  final LiquidGlassPalette palette;
+
+  /// 浮起进度 0..1。
+  final double press;
+
+  /// 透镜显隐进度 0..1：静止为 0，完全浮起为 1。
+  final double lensBlend;
+
+  /// 透镜着色器；为空时退回纯模糊。
+  final FragmentProgram? program;
+
+  /// 指针相对胶囊左上角的位置；为空时高光取胶囊默认顶部位置。
+  final Offset? highlight;
+
+  /// 构建胶囊高亮/玻璃填充、可选模糊透镜与外部投影。
+  @override
+  Widget build(BuildContext context) {
+    final BorderRadius radius = BorderRadius.circular(
+      _GlassPillNavBarState._pillHeight / 2,
+    );
+    // 浮起后从「淡高亮」过渡到「乳白玻璃」，静止时保持轻量半透明。
+    final Color liftTop = palette.rimInner.withValues(
+      alpha: palette.rimInner.a * 0.55,
+    );
+    final Color liftBottom = palette.rimInner.withValues(
+      alpha: palette.rimInner.a * 0.22,
+    );
+    final Color top = Color.lerp(palette.navIndicator, liftTop, lensBlend)!;
+    final Color bottom = Color.lerp(palette.navIndicator, liftBottom, lensBlend)!;
+    final Widget fill = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[top, bottom],
+        ),
+      ),
+      child: CustomPaint(
+        painter: _LensHighlightPainter(
+          palette: palette,
+          press: press,
+          lensBlend: lensBlend,
+          highlight: highlight,
+        ),
+      ),
+    );
+    // 透镜滤镜：设备支持 Impeller 着色器时用「背景模糊 + 胶囊折射」组合，否则只用模糊。
+    ImageFilter? filter;
+    if (lensBlend > 0.02) {
+      final ImageFilter blur = ImageFilter.blur(
+        sigmaX: 8 + 6 * press,
+        sigmaY: 8 + 6 * press,
+      );
+      if (program != null) {
+        try {
+          final FragmentShader shader = program!.fragmentShader()
+            ..setFloat(2, press)
+            ..setFloat(3, 2.5 * MediaQuery.devicePixelRatioOf(context));
+          filter = ImageFilter.compose(
+            outer: ImageFilter.shader(shader, filterQuality: FilterQuality.low),
+            inner: blur,
+          );
+        } catch (_) {
+          // 着色器创建失败时退回纯模糊，不让导航栏崩溃。
+          filter = blur;
+        }
+      } else {
+        filter = blur;
+      }
+    }
+    final Widget content = filter == null
+        ? fill
+        : ClipRRect(
+            borderRadius: radius,
+            child: BackdropFilter(filter: filter, child: fill),
+          );
     return Container(
-      height: 68,
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: palette.shadow,
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            color: palette.shadow.withValues(
+              alpha: (palette.shadow.a * (1 + 2.2 * press)).clamp(0.0, 1.0),
+            ),
+            blurRadius: 12 + 14 * press,
+            offset: Offset(0, 4 + 5 * press),
+            spreadRadius: press,
           ),
         ],
-        border: Border.all(color: palette.rimOuter, width: 0.8),
       ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: <Color>[palette.glassTop, palette.glassBottom],
-              ),
-              border: Border.all(color: palette.rimInner, width: 1),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: Stack(
-                children: <Widget>[
-                  // 选中胶囊：位置变化用缓动过渡，点击切换时平滑滑到新 Tab。
-                  AnimatedAlign(
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment(alignmentX, 0),
-                    child: FractionallySizedBox(
-                      widthFactor: 1 / items.length,
-                      heightFactor: 1,
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: palette.navIndicator,
-                            borderRadius: BorderRadius.circular(28),
-                            border: Border.all(
-                              color: palette.rimInner.withValues(alpha: 0.7),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  // 四个按钮平分宽度，盖在选中胶囊之上。
-                  Row(
-                    children: <Widget>[
-                      for (int index = 0; index < items.length; index++)
-                        Expanded(
-                          child: _GlassNavButton(
-                            item: items[index],
-                            selected: index == selectedIndex,
-                            onTap: () => onSelected(index),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+      child: content,
     );
   }
 }
 
-/// 导航栏里的单个按钮：图标在上、文字在下，选中态换强调色。
+/// 选中胶囊上的高光画法：内阴影、指针光斑、内圈高光、浮起色散细边与外圈描边。
+class _LensHighlightPainter extends CustomPainter {
+  /// 构造：令牌与当前动画进度。
+  const _LensHighlightPainter({
+    required this.palette,
+    required this.press,
+    required this.lensBlend,
+    required this.highlight,
+  });
+
+  /// 当前明暗主题的液态玻璃令牌。
+  final LiquidGlassPalette palette;
+
+  /// 浮起进度 0..1。
+  final double press;
+
+  /// 透镜显隐进度 0..1。
+  final double lensBlend;
+
+  /// 指针相对胶囊左上角的位置。
+  final Offset? highlight;
+
+  /// 按浮起进度叠加多层高光与边缘，模拟玻璃厚度与折射色散。
+  @override
+  void paint(Canvas canvas, Size size) {
+    final RRect rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(size.height / 2),
+    );
+    // 浮起时：内阴影压暗边缘，增强玻璃厚度感。
+    if (press > 0.01) {
+      final Paint innerShadow = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 12 * press
+        ..color = Colors.black.withValues(alpha: 0.14 * press)
+        ..maskFilter = MaskFilter.blur(BlurStyle.inner, 9 * press);
+      canvas.drawRRect(rrect.deflate(0.5), innerShadow);
+    }
+    // 指针处的白色光斑：跟随按压/拖动位置，像玻璃表面反光。
+    if (press > 0.01) {
+      final Offset center = highlight ?? Offset(size.width / 2, size.height * 0.28);
+      final Paint glow = Paint()
+        ..shader = RadialGradient(
+          colors: <Color>[
+            Colors.white.withValues(alpha: 0.42 * press),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromCircle(center: center, radius: size.height * 1.15));
+      canvas.drawRRect(rrect, glow);
+    }
+    // 内圈高光描边：上亮、中间淡、下亮，模拟液态玻璃边缘折光。
+    final Paint rim = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          Colors.white.withValues(alpha: 0.85),
+          Colors.white.withValues(alpha: 0.20),
+          Colors.white.withValues(alpha: 0.62),
+        ],
+        stops: const <double>[0, 0.48, 1],
+      ).createShader(Offset.zero & size);
+    canvas.drawRRect(rrect.deflate(0.6), rim);
+    // 浮起时的色散细边：左青右紫的极细渐变，暗示玻璃边缘的折射色散。
+    if (lensBlend > 0.01) {
+      final Paint chroma = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 1.4)
+        ..shader = LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: <Color>[
+            const Color(0xFF6BE3FF).withValues(alpha: 0.34 * lensBlend),
+            Colors.transparent,
+            const Color(0xFFB58CFF).withValues(alpha: 0.34 * lensBlend),
+          ],
+        ).createShader(Offset.zero & size);
+      canvas.drawRRect(rrect.deflate(1.4), chroma);
+    }
+    // 外圈细描边：浮起后略微加深轮廓，让透镜与底座分层更清楚。
+    canvas.drawRRect(
+      rrect.deflate(0.3),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8
+        ..color = palette.rimOuter.withValues(
+          alpha: (palette.rimOuter.a + 0.18 * lensBlend).clamp(0.0, 1.0),
+        ),
+    );
+  }
+
+  /// 动画进度、高光位置或令牌变化时才重绘。
+  @override
+  bool shouldRepaint(_LensHighlightPainter oldDelegate) =>
+      oldDelegate.press != press ||
+      oldDelegate.lensBlend != lensBlend ||
+      oldDelegate.highlight != highlight ||
+      oldDelegate.palette != palette;
+}
+
+/// 导航栏里的单个按钮：图标在上、文字在下，颜色随胶囊位置渐变，浮起时同步放大。
 class _GlassNavButton extends StatelessWidget {
-  /// 构造：对应导航项、是否选中与点击回调。
+  /// 构造：导航项、是否选中、是否使用实心图标、强调色程度、缩放与无障碍点击回调。
   const _GlassNavButton({
     required this.item,
     required this.selected,
+    required this.active,
+    required this.colorT,
+    required this.scale,
     required this.onTap,
   });
 
   /// 这一项展示的图标与文字。
   final GlassNavItem item;
 
-  /// 是否为当前选中项。
+  /// 是否为当前选中项（决定无障碍选中态与字重）。
   final bool selected;
 
-  /// 点击回调。
+  /// 是否使用实心图标（选中项或浮起胶囊最近的一项）。
+  final bool active;
+
+  /// 强调色混合程度 0..1，由离选中胶囊的距离决定。
+  final double colorT;
+
+  /// 图标文字整体缩放，浮起时选中项放大到 1.2 倍。
+  final double scale;
+
+  /// 无障碍点击回调；手势由父级 GestureDetector 统一处理，避免与拖动冲突。
   final VoidCallback onTap;
 
-  /// 构建整格可点的图标文字按钮。
+  /// 构建图标与文字。
   @override
   Widget build(BuildContext context) {
     final LiquidGlassPalette palette = LiquidGlassPalette.of(context);
-    final Color color = selected ? palette.accent : palette.textSecondary;
+    final Color color = Color.lerp(
+      palette.textSecondary,
+      palette.accent,
+      colorT.clamp(0.0, 1.0),
+    )!;
     return Semantics(
       button: true,
       selected: selected,
       label: item.label,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(28),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              Icon(selected ? item.selectedIcon : item.icon, size: 24, color: color),
-              const SizedBox(height: 3),
-              Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.1,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: color,
-                ),
+      onTap: onTap,
+      child: Transform.scale(
+        scale: scale,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(active ? item.selectedIcon : item.icon, size: 24, color: color),
+            const SizedBox(height: 3),
+            Text(
+              item.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.1,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: color,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
