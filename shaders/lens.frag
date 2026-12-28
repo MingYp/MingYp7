@@ -1,61 +1,93 @@
 #include <flutter/runtime_effect.glsl>
 
-// 液态玻璃底部导航「浮起胶囊」的透镜折射着色器（供 ImageFilter.shader 使用）。
-// 引擎会把第一个 vec2 uniform 填成滤镜区域尺寸，把第一个 sampler 填成输入纹理。
-// 其余 uniform 由 Dart 侧按声明顺序写入：
-//   u_press    按压进度 0..1
-//   u_shift    色散最大偏移（像素）
-//   u_halfSize 胶囊半宽/半高（像素，胶囊坐标系）
-//   u_center   胶囊中心在纹理里的位置（像素，左上角原点）
-// 通过 u_center / u_halfSize，同一份着色器既能处理「胶囊大小的背景纹理」，
-// 也能处理「整条导航栏大小的图标副本纹理」，让图标副本也能在透镜区域发生折射与色散。
+// 液态玻璃底栏「浮起胶囊」透镜折射着色器。
+// 公式对齐 MonetSU 使用的 Kyant AndroidLiquidGlass：
+//   RoundedRectRefractionWithDispersionShaderString + Lens.kt（refractionAmount 取负值）。
+// 引擎填入：u_size（滤镜纹理尺寸，vec2）、u_texture（输入纹理）。
+// Dart 写入：u_height（折射带高度 px）、u_amount（折射强度 px）、u_dispersion（色散开关 0/1）、
+//           u_halfSize（胶囊半宽/半高 px）、u_center（胶囊中心在纹理里的位置 px）。
+// 效果：中心区域原样采样；只有靠近胶囊边缘的一圈向胶囊内部折射（凸透镜式弯折），
+//       并沿对角线方向做 7 段光谱色散，边缘四角出现青紫彩边。
 uniform vec2 u_size;
-uniform float u_press;
-uniform float u_shift;
+uniform float u_height;
+uniform float u_amount;
+uniform float u_dispersion;
 uniform vec2 u_halfSize;
 uniform vec2 u_center;
 uniform sampler2D u_texture;
 
 out vec4 fragColor;
 
+// 圆角矩形 SDF：返回点到边界的距离，形状内部为负。
+float sdRoundedRect(vec2 p, vec2 halfSize, float radius) {
+  vec2 corner = abs(p) - (halfSize - vec2(radius));
+  float outside = length(max(corner, vec2(0.0))) - radius;
+  float inside = min(max(corner.x, corner.y), 0.0);
+  return outside + inside;
+}
+
+// 圆角矩形 SDF 的梯度方向（朝外），与 Kyant 的 gradSdRoundedRect 同式。
+vec2 gradSdRoundedRect(vec2 p, vec2 halfSize, float radius) {
+  vec2 corner = abs(p) - (halfSize - vec2(radius));
+  if (corner.x >= 0.0 || corner.y >= 0.0) {
+    return sign(p) * normalize(max(corner, vec2(0.0)));
+  }
+  float gradX = step(corner.y, corner.x);
+  return sign(p) * vec2(gradX, 1.0 - gradX);
+}
+
 void main() {
   vec2 size = u_size;
   vec2 coord = FlutterFragCoord().xy;
-  // Impeller 的 OpenGL(ES) 后端 y 轴方向相反，采样前先翻转坐标避免上下颠倒。
-#ifdef IMPELLER_TARGET_OPENGLES
-  coord.y = size.y - coord.y;
-#endif
   vec2 halfSize = u_halfSize;
-  // 以胶囊中心为原点的坐标，用来求到胶囊中轴线段的距离。
   vec2 p = coord - u_center;
   float radius = min(halfSize.x, halfSize.y);
-  vec2 line = halfSize - vec2(radius);
-  vec2 delta = p - clamp(p, -line, line);
-  float len = length(delta);
-  // 折射只发生在靠近边缘的一圈（高度为短边的 18%），中心区域原样采样。
-  float bandHeight = min(halfSize.x, halfSize.y) * 0.18;
-  float inside = radius - len;
-  // 默认直接采样原图；只在边缘折射带内改写为带色散的折射采样结果。
-  // 注意：着色器内只用单个出口赋值，避免 Windows 上多 return + 采样器组合的编译问题。
+  float sd = sdRoundedRect(p, halfSize, radius);
+  // 默认原样采样：中心区域（离边缘超过折射带）与无折射时都走这里。
   vec4 color = texture(u_texture, coord / size);
-  if (inside < bandHeight && len >= 0.001) {
-    // 越靠近边缘弯曲越强：d = amount * (1 - sqrt(1 - t^2))，与 MonetSU 的 CapsuleLens 同式。
-    float t = clamp(1.0 - inside / bandHeight, 0.0, 1.0);
-    float amount = min(halfSize.x, halfSize.y) * mix(0.26, 0.39, u_press);
-    float d = amount * (1.0 - sqrt(1.0 - t * t));
-    vec2 normal = delta / len;
-    // 色散偏移：在圆角对角线方向给红蓝通道相反的微小采样偏移，模拟玻璃边缘彩边。
-    float diagonal = (p.x * p.y) / max(1.0, halfSize.x * halfSize.y);
-    vec2 split = normal * clamp(d * diagonal * 0.20, -u_shift, u_shift);
-    vec2 baseUv = (coord - d * normal) / size;
-    vec2 redUv = (coord - d * normal - split) / size;
-    vec2 blueUv = (coord - d * normal + split) / size;
-    vec4 center = texture(u_texture, baseUv);
-    vec4 red = texture(u_texture, redUv);
-    vec4 blue = texture(u_texture, blueUv);
-    float alpha = max(center.a, max(red.a, blue.a));
-    vec3 rgb = mix(center.rgb, vec3(red.r, center.g, blue.b), 0.72);
-    color = vec4(rgb, alpha);
+  if (u_height > 0.0 && -sd < u_height) {
+    // 越靠近边缘弯曲越强：t 在边界为 1、在折射带内缘为 0。
+    float t = clamp(1.0 + sd / u_height, 0.0, 1.0);
+    float circleMap = 1.0 - sqrt(1.0 - t * t);
+    // 负号让采样点朝胶囊内部收拢，形成凸透镜式弯折（Kyant 传入的 refractionAmount 为负）。
+    float d = circleMap * (-u_amount);
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    vec2 grad = normalize(gradSdRoundedRect(p, halfSize, gradRadius));
+    vec2 refracted = coord + d * grad;
+    if (u_dispersion > 0.5) {
+      // 7 段光谱色散：对角线方向偏移最大，四角彩边最明显。
+      float dispersionIntensity = (p.x * p.y) / max(1.0, halfSize.x * halfSize.y);
+      vec2 dispersed = d * grad * dispersionIntensity;
+      vec4 acc = vec4(0.0);
+      vec4 s1 = texture(u_texture, (refracted + dispersed) / size);
+      acc.r += s1.r / 3.5;
+      acc.a += s1.a / 7.0;
+      vec4 s2 = texture(u_texture, (refracted + dispersed * (2.0 / 3.0)) / size);
+      acc.r += s2.r / 3.5;
+      acc.g += s2.g / 7.0;
+      acc.a += s2.a / 7.0;
+      vec4 s3 = texture(u_texture, (refracted + dispersed * (1.0 / 3.0)) / size);
+      acc.r += s3.r / 3.5;
+      acc.g += s3.g / 3.5;
+      acc.a += s3.a / 7.0;
+      vec4 s4 = texture(u_texture, refracted / size);
+      acc.g += s4.g / 3.5;
+      acc.a += s4.a / 7.0;
+      vec4 s5 = texture(u_texture, (refracted - dispersed * (1.0 / 3.0)) / size);
+      acc.g += s5.g / 3.5;
+      acc.b += s5.b / 3.0;
+      acc.a += s5.a / 7.0;
+      vec4 s6 = texture(u_texture, (refracted - dispersed * (2.0 / 3.0)) / size);
+      acc.b += s6.b / 3.0;
+      acc.a += s6.a / 7.0;
+      vec4 s7 = texture(u_texture, (refracted - dispersed) / size);
+      acc.r += s7.r / 7.0;
+      acc.b += s7.b / 3.0;
+      acc.a += s7.a / 7.0;
+      color = acc;
+    } else {
+      color = texture(u_texture, refracted / size);
+    }
   }
   fragColor = color;
 }

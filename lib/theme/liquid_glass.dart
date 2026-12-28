@@ -758,55 +758,70 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
               .clamp(1.0, maxScale);
           final double scaleY = (baseScale * (1 + (verticalStretch - 1) * press))
               .clamp(1.0, _liftScale);
-          // 指针相对选中胶囊左上角的偏移，用于浮起时的反光光斑。
+          // 透镜在导航栏坐标系里的矩形：中心对准选中胶囊中心，宽高随浮起/拉伸放大。
+          // 透镜本身不用 Transform 放大，而是直接按放大后的尺寸布局，保证内部图标 1:1 不放大。
+          final double lensW = tabWidth * scaleX;
+          final double lensH = _pillHeight * scaleY;
+          final double lensCenterX = pillLeft + tabWidth / 2;
+          final double lensCenterY = 7 + _dockInset + _pillHeight / 2;
+          final double lensLeft = lensCenterX - lensW / 2;
+          final double lensTop = lensCenterY - lensH / 2;
+          // 指针相对透镜左上角的偏移，用于浮起时的反光光斑。
           final Offset? highlight = _pointerLocal == null
               ? null
-              : _pointerLocal! - Offset(pillLeft, 7 + _dockInset);
-          // 透镜中心在整条导航栏坐标系里的水平位置：胶囊在底座内居中，垂直取底座中线。
-          final double lensCenterX = pillLeft + tabWidth / 2;
-          // 透镜的两张滤镜：背景「模糊 + 折射」，以及放大图标副本的「折射 + 色散」。
+              : _pointerLocal! - Offset(lensLeft, lensTop);
+          // 透镜参数对齐 MonetSU：折射带 10dp、折射强度 14dp，随浮起进度增长并随透镜放大；开启色散。
+          final double refractionHeight = 10 * dpr * press * scaleY;
+          final double refractionAmount = 14 * dpr * press * scaleY;
+          final double lensHalfWidthPx = lensW * dpr / 2;
+          final double lensHalfHeightPx = lensH * dpr / 2;
+          // 透镜的两张滤镜：背景透镜（直接折射背后的底座与页面），以及图标副本的折射色散。
           ImageFilter? backdropFilter;
           ImageFilter? glyphFilter;
           if (lensBlend > 0.02) {
-            final ImageFilter blur = ImageFilter.blur(
-              sigmaX: 7 + 5 * press,
-              sigmaY: 7 + 5 * press,
-            );
-            backdropFilter = blur;
             if (_lensProgram != null) {
               try {
-                // 背景滤镜：纹理是胶囊自身大小，胶囊中心即纹理中心。
+                // 背景滤镜：纹理是透镜自身大小，透镜中心即纹理中心；不做额外模糊，
+                // 因为底座本身已经是磨砂玻璃，透镜只负责边缘折射与色散（与 MonetSU 一致）。
                 final FragmentShader backdropShader = _lensProgram!.fragmentShader()
-                  ..setFloat(2, press)
-                  ..setFloat(3, 2.5 * dpr)
-                  ..setFloat(4, tabWidth * dpr / 2)
-                  ..setFloat(5, _pillHeight * dpr / 2)
-                  ..setFloat(6, tabWidth * dpr / 2)
-                  ..setFloat(7, _pillHeight * dpr / 2);
-                backdropFilter = ImageFilter.compose(
-                  outer: ImageFilter.shader(
-                    backdropShader,
-                    filterQuality: FilterQuality.low,
-                  ),
-                  inner: blur,
+                  ..setFloat(2, refractionHeight)
+                  ..setFloat(3, refractionAmount)
+                  ..setFloat(4, 1)
+                  ..setFloat(5, lensHalfWidthPx)
+                  ..setFloat(6, lensHalfHeightPx)
+                  ..setFloat(7, lensHalfWidthPx)
+                  ..setFloat(8, lensHalfHeightPx);
+                backdropFilter = ImageFilter.shader(
+                  backdropShader,
+                  filterQuality: FilterQuality.low,
                 );
                 // 图标副本滤镜：纹理是整条导航栏（dockWidth × 64），透镜中心在其中的位置单独传入。
                 final FragmentShader glyphShader = _lensProgram!.fragmentShader()
-                  ..setFloat(2, press)
-                  ..setFloat(3, 2.5 * dpr)
-                  ..setFloat(4, tabWidth * dpr / 2)
-                  ..setFloat(5, _pillHeight * dpr / 2)
-                  ..setFloat(6, lensCenterX * dpr)
-                  ..setFloat(7, _dockHeight * dpr / 2);
+                  ..setFloat(2, refractionHeight)
+                  ..setFloat(3, refractionAmount)
+                  ..setFloat(4, 1)
+                  ..setFloat(5, lensHalfWidthPx)
+                  ..setFloat(6, lensHalfHeightPx)
+                  ..setFloat(7, lensCenterX * dpr)
+                  ..setFloat(8, lensCenterY * dpr);
                 glyphFilter = ImageFilter.shader(
                   glyphShader,
                   filterQuality: FilterQuality.low,
                 );
               } catch (_) {
-                // 着色器创建失败时退回纯模糊背景与无折射的放大图标，不让导航栏崩溃。
-                backdropFilter = blur;
+                // 着色器创建失败时退回纯模糊背景与无折射的图标副本，不让导航栏崩溃。
+                backdropFilter = ImageFilter.blur(
+                  sigmaX: 8 * press,
+                  sigmaY: 8 * press,
+                );
                 glyphFilter = null;
               }
+            } else {
+              // 设备不支持 ImageFilter.shader 时的降级：只模糊背景，图标副本保持原样。
+              backdropFilter = ImageFilter.blur(
+                sigmaX: 8 * press,
+                sigmaY: 8 * press,
+              );
             }
           }
           return GestureDetector(
@@ -868,17 +883,14 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                                 // 离选中位置越近越接近强调色，胶囊滑动时颜色跟着渐变。
                                 final double near =
                                     (1 - (value - index).abs()).clamp(0.0, 1.0);
-                                return Opacity(
-                                  // 浮起时最近一项被透镜盖住并淡出，强调色交给透镜内的放大副本。
-                                  opacity: (1 - lensBlend * near).clamp(0.0, 1.0),
-                                  child: _GlassNavButton(
-                                    item: widget.items[index],
-                                    selected: index == widget.selectedIndex,
-                                    active: index == widget.selectedIndex,
-                                    colorT: near * (1 - lensBlend),
-                                    scale: 1,
-                                    onTap: () => _selectIndex(index),
-                                  ),
+                                return _GlassNavButton(
+                                  item: widget.items[index],
+                                  selected: index == widget.selectedIndex,
+                                  active: index == widget.selectedIndex,
+                                  // 浮起时正常层退回普通文字色，强调色交给透镜内的副本。
+                                  colorT: near * (1 - lensBlend),
+                                  scale: 1,
+                                  onTap: () => _selectIndex(index),
                                 );
                               },
                             ),
@@ -890,26 +902,26 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                 // 第四层：浮起透镜（图二）；静止时不构建，省掉每帧模糊与着色器开销。
                 if (lensBlend > 0.01)
                   Positioned(
-                    left: pillLeft,
-                    top: 7 + _dockInset,
-                    width: tabWidth,
-                    height: _pillHeight,
+                    left: lensLeft,
+                    top: lensTop,
+                    width: lensW,
+                    height: lensH,
                     child: IgnorePointer(
-                      child: Transform.scale(
-                        scaleX: scaleX,
-                        scaleY: scaleY,
-                        child: _SelectionLens(
-                          palette: palette,
-                          press: press,
-                          lensBlend: lensBlend,
-                          backdropFilter: backdropFilter,
-                          highlight: highlight,
-                          glyphs: _buildGlyphCopy(
-                            dockWidth: dockWidth,
-                            value: value,
-                            lensCenterX: lensCenterX,
-                            glyphFilter: glyphFilter,
-                          ),
+                      child: _SelectionLens(
+                        palette: palette,
+                        press: press,
+                        lensBlend: lensBlend,
+                        radius: lensH / 2,
+                        backdropFilter: backdropFilter,
+                        highlight: highlight,
+                        glyphs: _buildGlyphCopy(
+                          dockWidth: dockWidth,
+                          lensW: lensW,
+                          lensH: lensH,
+                          lensCenterX: lensCenterX,
+                          lensCenterY: lensCenterY,
+                          value: value,
+                          glyphFilter: glyphFilter,
                         ),
                       ),
                     ),
@@ -922,16 +934,20 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     );
   }
 
-  /// 构建透镜里的图标副本：整条导航栏的图标放大并套透镜着色器，
-  /// 得到图二里被放大、带色散彩边的蓝色图标。
+  /// 构建透镜里的图标副本：整条导航栏图标按原尺寸、原位置用强调色重画一份，
+  /// 再套透镜着色器。中心区域与正常图标完全重合（不变形、不放大），
+  /// 只有靠近透镜边缘的部分被折射扭曲并出现色散彩边。
   Widget _buildGlyphCopy({
     required double dockWidth,
-    required double value,
+    required double lensW,
+    required double lensH,
     required double lensCenterX,
+    required double lensCenterY,
+    required double value,
     required ImageFilter? glyphFilter,
   }) {
     final int count = widget.items.length;
-    // 整条导航栏的图标行（dockWidth × 64），统一用强调色画，作为透镜折射的源内容。
+    // 整条导航栏的图标行（dockWidth × 64），统一用强调色画，尺寸与正常图标一致（不放大）。
     Widget row = SizedBox(
       width: dockWidth,
       height: _dockHeight,
@@ -948,7 +964,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                     selected: index == widget.selectedIndex,
                     active: (value - index).abs() < 0.5,
                     colorT: 1,
-                    scale: 1.2,
+                    scale: 1,
                     onTap: null,
                   ),
                 ),
@@ -957,28 +973,26 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
         ),
       ),
     );
-    // 有透镜着色器时让图标副本也经过折射与色散；没有时保留清晰放大副本。
+    // 有透镜着色器时让图标副本也经过折射与色散；没有时保留原样副本。
     if (glyphFilter != null) {
       row = ImageFiltered(imageFilter: glyphFilter, child: row);
     }
-    // 透镜中心在整条导航栏里的水平对齐值：-1 最左、1 最右。
-    final Alignment lensAlign = Alignment(
-      (lensCenterX / math.max(1, dockWidth)) * 2 - 1,
-      0,
-    );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(_pillHeight / 2),
-      child: Transform.scale(
-        // 副本随按压再整体放大一点，放大中心是胶囊中心（与透镜中心重合）。
-        scale: 1 + 0.18 * _pressCtrl.value.clamp(0.0, 1.0),
-        child: OverflowBox(
-          alignment: lensAlign,
-          minWidth: dockWidth,
-          maxWidth: dockWidth,
-          minHeight: _dockHeight,
-          maxHeight: _dockHeight,
-          child: row,
-        ),
+    // 在透镜自己的坐标系里平移整条导航栏，使透镜中心（lensCenterX, lensCenterY）
+    // 正好落在透镜盒子的中心；不缩放，保证图标 1:1 与正常图标重合。
+    return SizedBox(
+      width: lensW,
+      height: lensH,
+      child: Stack(
+        clipBehavior: Clip.hardEdge,
+        children: <Widget>[
+          Positioned(
+            left: lensW / 2 - lensCenterX,
+            top: lensH / 2 - lensCenterY,
+            width: dockWidth,
+            height: _dockHeight,
+            child: row,
+          ),
+        ],
       ),
     );
   }
@@ -1022,11 +1036,12 @@ class _RestingHighlight extends StatelessWidget {
 
 /// 浮起透镜（图二）：背景模糊折射 + 放大折射的图标副本 + 高光/内阴影。
 class _SelectionLens extends StatelessWidget {
-  /// 构造：当前主题令牌、浮起进度、透镜混合度、背景滤镜、高光位置与图标副本。
+  /// 构造：当前主题令牌、浮起进度、透镜混合度、圆角半径、背景滤镜、高光位置与图标副本。
   const _SelectionLens({
     required this.palette,
     required this.press,
     required this.lensBlend,
+    required this.radius,
     required this.backdropFilter,
     required this.highlight,
     required this.glyphs,
@@ -1041,21 +1056,22 @@ class _SelectionLens extends StatelessWidget {
   /// 透镜显隐进度 0..1：静止为 0，完全浮起为 1。
   final double lensBlend;
 
-  /// 背景滤镜（模糊 + 胶囊折射）；为空时只画玻璃底色。
+  /// 透镜圆角半径（等于透镜高度的一半，形成胶囊形）。
+  final double radius;
+
+  /// 背景滤镜（透镜折射）；为空时只画玻璃底色。
   final ImageFilter? backdropFilter;
 
-  /// 指针相对胶囊左上角的位置；为空时高光取胶囊默认顶部位置。
+  /// 指针相对透镜左上角的位置；为空时高光取透镜默认顶部位置。
   final Offset? highlight;
 
-  /// 已放大并折射过的图标副本，叠在玻璃底上形成图二里的蓝色折射图标。
+  /// 已折射的图标副本，叠在玻璃底上形成图二里的蓝色折射图标。
   final Widget glyphs;
 
   /// 构建外部投影、玻璃底色、背景透镜、图标副本与高光覆盖层。
   @override
   Widget build(BuildContext context) {
-    final BorderRadius radius = BorderRadius.circular(
-      _GlassPillNavBarState._pillHeight / 2,
-    );
+    final BorderRadius borderRadius = BorderRadius.circular(radius);
     // 透镜玻璃底色：乳白偏灰的半透明渐变，让背景隐约透出但能托住折射图标。
     final Color top = palette.rimInner.withValues(
       alpha: palette.rimInner.a * 0.58,
@@ -1065,7 +1081,7 @@ class _SelectionLens extends StatelessWidget {
     );
     final Widget glassFill = DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: radius,
+        borderRadius: borderRadius,
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -1073,13 +1089,13 @@ class _SelectionLens extends StatelessWidget {
         ),
       ),
     );
-    // 背景透镜：对底座与页面内容做模糊 + 胶囊折射；无滤镜时只铺玻璃底色。
+    // 背景透镜：对底座与页面内容做边缘折射；无滤镜时只铺玻璃底色。
     final Widget backdrop = backdropFilter == null
         ? glassFill
         : BackdropFilter(filter: backdropFilter!, child: glassFill);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: radius,
+        borderRadius: borderRadius,
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: palette.shadow.withValues(
@@ -1092,13 +1108,13 @@ class _SelectionLens extends StatelessWidget {
         ],
       ),
       child: ClipRRect(
-        borderRadius: radius,
+        borderRadius: borderRadius,
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
             // 1) 背景透镜：让底座与页面内容在边缘弯曲。
             backdrop,
-            // 2) 放大折射的图标副本：图二里透镜内的蓝色放大图标与彩边来自这一层。
+            // 2) 折射的图标副本：透镜内保持原尺寸的蓝色图标，只有靠近边缘的部分被扭曲并带彩边。
             Opacity(opacity: lensBlend.clamp(0.0, 1.0), child: glyphs),
             // 3) 高光、内阴影、色散细边与外圈描边。
             CustomPaint(
