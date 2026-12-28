@@ -129,6 +129,23 @@ class ToolboxController extends ChangeNotifier {
     (ToolboxPreferences state) => state.copyWith(homeGreetingName: name.trim()),
   );
 
+  /// 保存 HDR 玻璃高光总开关；关闭后底栏与玻璃卡片回到基础高光亮度。
+  Future<bool> setHdrHighlightsEnabled(bool enabled) => _commit(
+    (ToolboxPreferences state) => state.copyWith(hdrHighlightsEnabled: enabled),
+  );
+
+  /// 保存底栏玻璃高光亮度（0..1），超界自动收拢。
+  Future<bool> setHdrDockBrightness(double value) => _commit(
+    (ToolboxPreferences state) =>
+        state.copyWith(hdrDockBrightness: value.clamp(0.0, 1.0)),
+  );
+
+  /// 保存玻璃卡片高光亮度（0..1），超界自动收拢。
+  Future<bool> setHdrCardBrightness(double value) => _commit(
+    (ToolboxPreferences state) =>
+        state.copyWith(hdrCardBrightness: value.clamp(0.0, 1.0)),
+  );
+
   Future<bool> _commit(
     ToolboxPreferences Function(ToolboxPreferences) transform,
   ) {

@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 
 import '../theme/liquid_glass.dart';
 import '../toolbox/toolbox_controller.dart';
+import '../toolbox/toolbox_domain.dart';
 import 'chat_placeholder_page.dart';
 import 'home_page.dart';
 import 'profile_page.dart';
@@ -88,19 +89,34 @@ class _AppShellState extends State<AppShell> {
           backgroundColor: Colors.transparent,
           // 内容延伸到悬浮导航栏后方，由各 Tab 自己留出底部空白。
           extendBody: true,
-          body: GlassBackground(
-            child: IndexedStack(
-              index: _index,
-              children: <Widget>[
-                HomePage(
-                  settings: widget.settings,
-                  onOpenChat: () => _select(2),
-                  onOpenTools: () => _select(1),
+          body: AnimatedBuilder(
+            animation: widget.settings,
+            builder: (BuildContext context, Widget? child) {
+              // 把 HDR 玻璃高光设置传给子树里的玻璃面板与底栏透镜。
+              final ToolboxPreferences prefs = widget.settings.preferences;
+              return LiquidGlassHdr(
+                spec: GlassHdrSpec(
+                  enabled: prefs.hdrHighlightsEnabled,
+                  dockBrightness: prefs.hdrDockBrightness,
+                  cardBrightness: prefs.hdrCardBrightness,
                 ),
-                ToolsPage(settings: widget.settings),
-                const ChatPlaceholderPage(),
-                ProfilePage(settings: widget.settings),
-              ],
+                child: child!,
+              );
+            },
+            child: GlassBackground(
+              child: IndexedStack(
+                index: _index,
+                children: <Widget>[
+                  HomePage(
+                    settings: widget.settings,
+                    onOpenChat: () => _select(2),
+                    onOpenTools: () => _select(1),
+                  ),
+                  ToolsPage(settings: widget.settings),
+                  const ChatPlaceholderPage(),
+                  ProfilePage(settings: widget.settings),
+                ],
+              ),
             ),
           ),
           bottomNavigationBar: SafeArea(

@@ -256,6 +256,9 @@ class ToolboxPreferences {
     this.homeToolColumns = 3,
     this.homeToolStyle = ToolboxHomeToolStyle.grid,
     this.homeGreetingName = '',
+    this.hdrHighlightsEnabled = true,
+    this.hdrDockBrightness = 0.30,
+    this.hdrCardBrightness = 0.50,
   }) : order = List<String>.unmodifiable(
          _normalize(order, appendMissing: true),
        ),
@@ -300,6 +303,15 @@ class ToolboxPreferences {
   /// 首页问候语自定义称呼；空串表示跟随桌面名称（未设置则用 MingYp）。
   final String homeGreetingName;
 
+  /// HDR 玻璃高光总开关；关闭时玻璃边缘与浮起透镜高光回到基础亮度。
+  final bool hdrHighlightsEnabled;
+
+  /// 底栏玻璃高光亮度 0..1：作用于底部导航底座与浮起透镜的边缘高光/色散强度。
+  final double hdrDockBrightness;
+
+  /// 玻璃卡片高光亮度 0..1：作用于首页助手卡、二维码卡、对话卡与工具格等玻璃面板。
+  final double hdrCardBrightness;
+
   /// 纯复制只修改指定字段，操作失败时原快照仍可安全展示。
   ToolboxPreferences copyWith({
     ToolboxAppearance? appearance,
@@ -313,6 +325,9 @@ class ToolboxPreferences {
     int? homeToolColumns,
     ToolboxHomeToolStyle? homeToolStyle,
     String? homeGreetingName,
+    bool? hdrHighlightsEnabled,
+    double? hdrDockBrightness,
+    double? hdrCardBrightness,
   }) => ToolboxPreferences(
     appearance: appearance ?? this.appearance,
     layout: layout ?? this.layout,
@@ -325,6 +340,9 @@ class ToolboxPreferences {
     homeToolColumns: homeToolColumns ?? this.homeToolColumns,
     homeToolStyle: homeToolStyle ?? this.homeToolStyle,
     homeGreetingName: homeGreetingName ?? this.homeGreetingName,
+    hdrHighlightsEnabled: hdrHighlightsEnabled ?? this.hdrHighlightsEnabled,
+    hdrDockBrightness: hdrDockBrightness ?? this.hdrDockBrightness,
+    hdrCardBrightness: hdrCardBrightness ?? this.hdrCardBrightness,
   );
 
   /// 明列版本和合法字段，后续新增工具可由归一化补齐而不重置已有排序。
@@ -342,6 +360,10 @@ class ToolboxPreferences {
     'homeToolColumns': homeToolColumns,
     'homeToolStyle': homeToolStyle.name,
     'homeGreetingName': homeGreetingName,
+    // HDR 玻璃高光设置同样是后加字段：旧版本读新存档会忽略，版本号保持 1。
+    'hdrHighlightsEnabled': hdrHighlightsEnabled,
+    'hdrDockBrightness': hdrDockBrightness,
+    'hdrCardBrightness': hdrCardBrightness,
   };
 
   /// 持久化损坏明确抛错，不能静默覆盖无法解读的旧设置。
@@ -446,6 +468,19 @@ class ToolboxPreferences {
     if (rawGreetingName != null && rawGreetingName is! String) {
       throw const FormatException('首页称呼格式不正确');
     }
+    // HDR 玻璃高光设置：缺省时取默认值（开启、底栏 30%、卡片 50%）；类型不对明确报错。
+    final Object? rawHdrEnabled = json['hdrHighlightsEnabled'];
+    if (rawHdrEnabled != null && rawHdrEnabled is! bool) {
+      throw const FormatException('HDR 玻璃高光设置格式不正确');
+    }
+    final Object? rawHdrDock = json['hdrDockBrightness'];
+    if (rawHdrDock != null && rawHdrDock is! num) {
+      throw const FormatException('底栏玻璃高光亮度格式不正确');
+    }
+    final Object? rawHdrCard = json['hdrCardBrightness'];
+    if (rawHdrCard != null && rawHdrCard is! num) {
+      throw const FormatException('玻璃卡片高光亮度格式不正确');
+    }
     return ToolboxPreferences(
       appearance: appearance,
       layout: layout,
@@ -458,6 +493,13 @@ class ToolboxPreferences {
       homeToolColumns: homeToolColumns,
       homeToolStyle: homeToolStyle,
       homeGreetingName: rawGreetingName == null ? '' : rawGreetingName as String,
+      hdrHighlightsEnabled: rawHdrEnabled != false,
+      hdrDockBrightness: rawHdrDock == null
+          ? 0.30
+          : (rawHdrDock as num).toDouble().clamp(0.0, 1.0),
+      hdrCardBrightness: rawHdrCard == null
+          ? 0.50
+          : (rawHdrCard as num).toDouble().clamp(0.0, 1.0),
     );
   }
 

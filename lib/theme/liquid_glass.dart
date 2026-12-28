@@ -187,11 +187,54 @@ class _GlassBlobPainter extends CustomPainter {
 }
 // #endregion
 
+// #region HDR 玻璃高光参数
+/// HDR 玻璃高光参数：由壳层从设置注入，玻璃面板与底栏透镜按它调节边缘高光亮度。
+class GlassHdrSpec {
+  /// 构造：总开关 + 底栏亮度 + 玻璃卡片亮度，默认值与设置默认一致。
+  const GlassHdrSpec({
+    this.enabled = true,
+    this.dockBrightness = 0.30,
+    this.cardBrightness = 0.50,
+  });
+
+  /// 总开关；关闭时所有玻璃元素回到基础高光亮度。
+  final bool enabled;
+
+  /// 底栏玻璃高光亮度 0..1（底部导航底座与浮起透镜）。
+  final double dockBrightness;
+
+  /// 玻璃卡片高光亮度 0..1（助手卡、二维码卡、对话卡、工具格等）。
+  final double cardBrightness;
+}
+
+/// 向下传递 [GlassHdrSpec] 的 InheritedWidget；未提供时回落到默认值。
+class LiquidGlassHdr extends InheritedWidget {
+  /// 构造：包装子树并携带 HDR 参数。
+  const LiquidGlassHdr({super.key, required this.spec, required super.child});
+
+  /// 当前 HDR 参数。
+  final GlassHdrSpec spec;
+
+  /// 取当前 HDR 参数；子树外（如被压入的独立页面）回落到默认值。
+  static GlassHdrSpec of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<LiquidGlassHdr>()?.spec ??
+      const GlassHdrSpec();
+
+  /// 任一参数变化都需要重建依赖它的玻璃组件。
+  @override
+  bool updateShouldNotify(LiquidGlassHdr oldWidget) =>
+      oldWidget.spec.enabled != spec.enabled ||
+      oldWidget.spec.dockBrightness != spec.dockBrightness ||
+      oldWidget.spec.cardBrightness != spec.cardBrightness;
+}
+// #endregion
+
 // #region 玻璃面板
 /// 圆角玻璃面板：半透明渐变底 + 内圈高光描边 + 外圈细描边 + 柔和投影。
 ///
 /// [blur] 为 true 时开启背景模糊（BackdropFilter），只建议用在少量静态大块上；
 /// 列表里的小卡片保持 false，仅靠半透明渐变表现玻璃感，避免逐项模糊拖慢滚动。
+/// 边缘高光与顶部亮度受 HDR 设置控制：底栏底座用 [isDock]，其余玻璃卡片用默认角色。
 class GlassPanel extends StatelessWidget {
   /// 构造：可指定圆角、内边距、是否模糊、点击回调与额外染色。
   const GlassPanel({
@@ -204,6 +247,7 @@ class GlassPanel extends StatelessWidget {
     this.blurSigma = 18,
     this.onTap,
     this.tint,
+    this.isDock = false,
   });
 
   /// 面板内容。
@@ -230,13 +274,31 @@ class GlassPanel extends StatelessWidget {
   /// 叠加在玻璃渐变上的淡色（如主色淡染），为空时只用标准玻璃色。
   final Color? tint;
 
+  /// 是否为底部导航底座：HDR 设置里底栏亮度与玻璃卡片亮度分开调节。
+  final bool isDock;
+
   /// 构建外圈阴影、裁剪、可选模糊与内部渐变描边。
   @override
   Widget build(BuildContext context) {
     final LiquidGlassPalette palette = LiquidGlassPalette.of(context);
+    final GlassHdrSpec hdr = LiquidGlassHdr.of(context);
     final BorderRadius radius = BorderRadius.circular(borderRadius);
-    final Color top = tint == null ? palette.glassTop : Color.alphaBlend(tint!, palette.glassTop);
-    final Color bottom = tint == null ? palette.glassBottom : Color.alphaBlend(tint!, palette.glassBottom);
+    // HDR 亮度：关闭时用基础值；开启时底栏/卡片各按自己的亮度提高边缘与顶部高光。
+    final double hdrBrightness = isDock ? hdr.dockBrightness : hdr.cardBrightness;
+    final double rimScale = hdr.enabled ? 0.60 + 0.40 * hdrBrightness : 0.60;
+    final double topBoost = hdr.enabled ? 0.16 * hdrBrightness : 0.0;
+    final Color baseTop = tint == null
+        ? palette.glassTop
+        : Color.alphaBlend(tint!, palette.glassTop);
+    final Color baseBottom = tint == null
+        ? palette.glassBottom
+        : Color.alphaBlend(tint!, palette.glassBottom);
+    // HDR 高光只在顶部叠一层淡白，让玻璃上缘更亮；底部颜色保持原样。
+    final Color top = Color.alphaBlend(
+      Colors.white.withValues(alpha: topBoost),
+      baseTop,
+    );
+    final Color bottom = baseBottom;
     // 渐变填充 + 内圈高光描边：玻璃质感主要来自这两层。
     final BoxDecoration fill = BoxDecoration(
       borderRadius: radius,
@@ -245,7 +307,12 @@ class GlassPanel extends StatelessWidget {
         end: Alignment.bottomCenter,
         colors: <Color>[top, bottom],
       ),
-      border: Border.all(color: palette.rimInner, width: 1),
+      border: Border.all(
+        color: palette.rimInner.withValues(
+          alpha: (palette.rimInner.a * rimScale).clamp(0.0, 1.0),
+        ),
+        width: 1,
+      ),
     );
     Widget content = padding == null
         ? child
@@ -894,6 +961,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                     blur: true,
                     blurSigma: 22,
                     borderRadius: _dockHeight / 2,
+                    isDock: true,
                     child: const SizedBox.expand(),
                   ),
                 ),
@@ -1200,13 +1268,15 @@ class _SelectionLens extends StatelessWidget {
             lensBase,
             // 2) 强调色图标副本：中心保持 1:1 清晰，靠边部分被透镜着色器扭曲并色散。
             Opacity(opacity: lensBlend.clamp(0.0, 1.0), child: glyphs),
-            // 3) 高光、内阴影、色散细边与外圈描边。
+            // 3) 高光、内阴影、色散细边与外圈描边；高光强度受 HDR 底栏亮度控制。
             CustomPaint(
               painter: _LensHighlightPainter(
                 palette: palette,
                 press: press,
                 lensBlend: lensBlend,
                 highlight: highlight,
+                hdrEnabled: LiquidGlassHdr.of(context).enabled,
+                hdrBrightness: LiquidGlassHdr.of(context).dockBrightness,
               ),
             ),
           ],
@@ -1218,12 +1288,14 @@ class _SelectionLens extends StatelessWidget {
 
 /// 选中胶囊上的高光画法：内阴影、指针光斑、内圈高光、浮起色散细边与外圈描边。
 class _LensHighlightPainter extends CustomPainter {
-  /// 构造：令牌与当前动画进度。
+  /// 构造：令牌、当前动画进度与 HDR 底栏高光参数。
   const _LensHighlightPainter({
     required this.palette,
     required this.press,
     required this.lensBlend,
     required this.highlight,
+    required this.hdrEnabled,
+    required this.hdrBrightness,
   });
 
   /// 当前明暗主题的液态玻璃令牌。
@@ -1238,6 +1310,12 @@ class _LensHighlightPainter extends CustomPainter {
   /// 指针相对胶囊左上角的位置。
   final Offset? highlight;
 
+  /// HDR 玻璃高光总开关。
+  final bool hdrEnabled;
+
+  /// 底栏玻璃高光亮度 0..1。
+  final double hdrBrightness;
+
   /// 按浮起进度叠加多层高光与边缘，模拟玻璃厚度与折射色散。
   @override
   void paint(Canvas canvas, Size size) {
@@ -1245,6 +1323,10 @@ class _LensHighlightPainter extends CustomPainter {
       Offset.zero & size,
       Radius.circular(size.height / 2),
     );
+    // HDR 亮度系数：关闭时用基础值；开启时按底栏亮度放大边缘高光与色散。
+    final double rimFactor = hdrEnabled ? 0.75 + 0.35 * hdrBrightness : 0.75;
+    final double chromaFactor = hdrEnabled ? 0.45 + 0.75 * hdrBrightness : 0.45;
+    final double glowFactor = hdrEnabled ? 0.70 + 0.30 * hdrBrightness : 0.70;
     // 浮起时：内阴影压暗边缘，增强玻璃厚度感（对应 MonetSU 的 InnerShadow radius 8dp * progress）。
     if (press > 0.01) {
       final Paint innerShadow = Paint()
@@ -1260,13 +1342,13 @@ class _LensHighlightPainter extends CustomPainter {
       final Paint glow = Paint()
         ..shader = RadialGradient(
           colors: <Color>[
-            Colors.white.withValues(alpha: 0.22 * press),
+            Colors.white.withValues(alpha: (0.22 * press * glowFactor).clamp(0.0, 1.0)),
             Colors.white.withValues(alpha: 0),
           ],
         ).createShader(Rect.fromCircle(center: center, radius: size.height * 1.15));
       canvas.drawRRect(rrect, glow);
     }
-    // 内圈高光描边：上亮、中间淡、下亮，模拟液态玻璃边缘折光。
+    // 内圈高光描边：上亮、中间淡、下亮，模拟液态玻璃边缘折光；受 HDR 底栏亮度缩放。
     final Paint rim = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
@@ -1274,15 +1356,16 @@ class _LensHighlightPainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: <Color>[
-          Colors.white.withValues(alpha: 0.85),
-          Colors.white.withValues(alpha: 0.20),
-          Colors.white.withValues(alpha: 0.62),
+          Colors.white.withValues(alpha: (0.85 * rimFactor).clamp(0.0, 1.0)),
+          Colors.white.withValues(alpha: (0.20 * rimFactor).clamp(0.0, 1.0)),
+          Colors.white.withValues(alpha: (0.62 * rimFactor).clamp(0.0, 1.0)),
         ],
         stops: const <double>[0, 0.48, 1],
       ).createShader(Offset.zero & size);
     canvas.drawRRect(rrect.deflate(0.6), rim);
-    // 浮起时的色散细边：左青右紫的极细渐变，暗示玻璃边缘的折射色散。
+    // 浮起时的色散细边：左青右紫的极细渐变，暗示玻璃边缘的折射色散；受 HDR 底栏亮度缩放。
     if (lensBlend > 0.01) {
+      final double chromaAlpha = (0.34 * lensBlend * chromaFactor).clamp(0.0, 1.0);
       final Paint chroma = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6
@@ -1291,9 +1374,9 @@ class _LensHighlightPainter extends CustomPainter {
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
           colors: <Color>[
-            const Color(0xFF6BE3FF).withValues(alpha: 0.34 * lensBlend),
+            const Color(0xFF6BE3FF).withValues(alpha: chromaAlpha),
             Colors.transparent,
-            const Color(0xFFB58CFF).withValues(alpha: 0.34 * lensBlend),
+            const Color(0xFFB58CFF).withValues(alpha: chromaAlpha),
           ],
         ).createShader(Offset.zero & size);
       canvas.drawRRect(rrect.deflate(1.4), chroma);
@@ -1316,7 +1399,9 @@ class _LensHighlightPainter extends CustomPainter {
       oldDelegate.press != press ||
       oldDelegate.lensBlend != lensBlend ||
       oldDelegate.highlight != highlight ||
-      oldDelegate.palette != palette;
+      oldDelegate.palette != palette ||
+      oldDelegate.hdrEnabled != hdrEnabled ||
+      oldDelegate.hdrBrightness != hdrBrightness;
 }
 
 /// 导航栏里的单个按钮：图标在上、文字在下，颜色随胶囊位置渐变，浮起时同步放大。
