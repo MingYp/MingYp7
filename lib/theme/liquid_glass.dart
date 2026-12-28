@@ -462,6 +462,8 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
   late final AnimationController _pressCtrl;
   // 拖动速度衰减控制器：驱动胶囊横向/纵向拉伸并自然回弹。
   late final AnimationController _velocityCtrl;
+  // 整条底栏橡皮筋横向位移控制器：拖动时累计位移，松手弹回 0。
+  late final AnimationController _panelCtrl;
 
   // 透镜着色器程序：仅 Impeller 支持 ImageFilter.shader 时加载，失败退回纯模糊。
   FragmentProgram? _lensProgram;
@@ -474,15 +476,19 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
   double _dragStartValue = 0;
   double _dragStartX = 0;
 
+  // 拖动时整条底栏的横向位移（MonetSU 的 panelDrag）与底座宽度（用于限制范围）。
+  double _panelDrag = 0;
+  double _dockWidth = 0;
+
   // 拖动时的速度采样（tab 单位/秒），用于计算胶囊的液态拉伸。
   double _velocity = 0;
   double _lastSampleValue = 0;
   DateTime _lastSampleTime = DateTime.now();
   // 拖动速度平滑：用 Ticker 按时间常数一阶逼近目标速度，
   // 避免原始触摸速度忽正忽负导致胶囊拉伸忽大忽小、来回抖动。
+  // 速度单位与 MonetSU 一致：整条导航栏的比例/秒（即 tab/秒 再除以 (项数-1)）。
   Ticker? _dragTicker;
   double _targetVelocity = 0;
-  DateTime _lastDragSampleTime = DateTime.now();
   Duration _lastTickElapsed = Duration.zero;
 
   // 指针在组件内的位置：浮起时在胶囊上显示跟随指针的白色高光。
@@ -507,6 +513,9 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _velocityCtrl = AnimationController.unbounded(vsync: this)
       ..value = 0
       ..addListener(_onVelocityTick);
+    _panelCtrl = AnimationController.unbounded(vsync: this)
+      ..value = 0
+      ..addListener(_onPanelTick);
     unawaited(_loadLensProgram());
   }
 
@@ -537,9 +546,10 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
 
   /// 位置弹簧监听：接近目标时提前释放浮起，并触发重绘。
   void _onValueTick() {
-    // 位置进入目标 2.5% 以内时开始回落，避免胶囊到站后还长时间悬着。
+    // 位置进入目标「全行程 2.5%」以内时开始回落（对齐 MonetSU 的 threshold），避免胶囊到站后还悬着。
+    final double threshold = 0.025 * math.max(1, widget.items.length - 1);
     if (!_releaseTarget.isNaN &&
-        (_valueCtrl.value - _releaseTarget).abs() < 0.025) {
+        (_valueCtrl.value - _releaseTarget).abs() < threshold) {
       _releaseTarget = double.nan;
       _setPress(0, pressing: false);
     }
@@ -554,6 +564,12 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
   /// 速度衰减时同步拉伸量并重绘。
   void _onVelocityTick() {
     _velocity = _velocityCtrl.value;
+    if (mounted) setState(() {});
+  }
+
+  /// 底栏橡皮筋位移变化时重绘。
+  void _onPanelTick() {
+    _panelDrag = _panelCtrl.value;
     if (mounted) setState(() {});
   }
 
@@ -586,11 +602,12 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     );
   }
 
-  /// 切换浮起弹簧：按压用更硬更弹的弹簧，松手用更软的回弹。
+  /// 切换浮起弹簧：对齐 MonetSU 的 pressProgressAnimationSpec = spring(1.0, 1000)，
+  /// 按下与回落用同一组临界阻尼弹簧，避免回落过弹。
   void _setPress(double target, {required bool pressing}) {
     _pressCtrl.animateWith(
       SpringSimulation(
-        _spring(pressing ? 0.92 : 0.76, pressing ? 1450 : 460),
+        _spring(1.0, 1000),
         _pressCtrl.value,
         target,
         0,
@@ -668,11 +685,12 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _pointerLocal = details.localPosition;
     _lastSampleValue = _valueCtrl.value;
     _lastSampleTime = DateTime.now();
-    _lastDragSampleTime = _lastSampleTime;
     _velocity = 0;
     _targetVelocity = 0;
     _lastTickElapsed = Duration.zero;
     _velocityCtrl.stop();
+    _panelDrag = 0;
+    _panelCtrl.stop();
     _dragTicker ??= createTicker(_onDragTick);
     // 每次开始拖动都从 0 计时，保证一阶低通的 dt 计算正确。
     if (_dragTicker!.isActive) _dragTicker!.stop();
@@ -692,29 +710,29 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     );
     _valueCtrl.value = raw;
     _pointerLocal = details.localPosition;
-    // 速度采样换算成 tab 单位/秒并限幅，交给 Ticker 做时间常数平滑。
+    // 速度换算成「整条导航栏比例/秒」（tab/秒 再除以 (项数-1)），与 MonetSU 的
+    // VelocityTracker 归一化口径一致；未归一化会让拉伸幅度放大 (项数-1) 倍，拖动时胶囊一胀一缩。
     final DateTime now = DateTime.now();
     final int dtUs = now.difference(_lastSampleTime).inMicroseconds;
     if (dtUs > 0) {
-      final double instVel = ((raw - _lastSampleValue) / (dtUs / 1e6))
-          .clamp(-10.0, 10.0);
+      final double range = math.max(1, count - 1).toDouble();
+      final double instVel =
+          (((raw - _lastSampleValue) / (dtUs / 1e6)) / range).clamp(-3.0, 3.0);
       _targetVelocity = instVel;
       _lastSampleValue = raw;
       _lastSampleTime = now;
-      _lastDragSampleTime = now;
     }
+    // 累计横向位移驱动整条底栏的轻微橡皮筋位移（MonetSU 的 panelDrag，限制在底座宽度内）。
+    _panelDrag = (_panelDrag + details.delta.dx).clamp(-_dockWidth, _dockWidth);
     setState(() {});
   }
 
-  /// 拖动期间每帧平滑速度：时间常数 0.12s 一阶低通，停手超过 80ms 目标速度归零，
-  /// 让胶囊拉伸平滑跟随手指，不会因事件速度抖动而忽大忽小。
+  /// 拖动期间每帧平滑速度：时间常数 0.12s 一阶低通。
+  /// 手指停住时保持上一次目标速度（对齐 MonetSU：暂停不归零，松手才由速度弹簧衰减），
+  /// 避免停下时胶囊先缩回、再动又胀开的呼吸感。
   void _onDragTick(Duration elapsed) {
     final double dt = (elapsed - _lastTickElapsed).inMicroseconds / 1e6;
     _lastTickElapsed = elapsed;
-    // 一段时间没有新的位置事件说明手指停住，拉伸目标归零自然回落。
-    if (DateTime.now().difference(_lastDragSampleTime).inMilliseconds > 80) {
-      _targetVelocity = 0;
-    }
     if (dt <= 0) return;
     final double alpha = 1 - math.exp(-dt / 0.12);
     _velocity += (_targetVelocity - _velocity) * alpha;
@@ -743,6 +761,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     }
     _animateValueTo(target.toDouble(), releaseAfter: true);
     _decayVelocity();
+    _settlePanel();
   }
 
   /// 拖动被取消：位置退回当前选中项并让速度归零。
@@ -752,6 +771,15 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _releaseTarget = widget.selectedIndex.toDouble();
     _animateValueTo(widget.selectedIndex.toDouble(), releaseAfter: true);
     _decayVelocity();
+    _settlePanel();
+  }
+
+  /// 松手后让底栏橡皮筋位移按 MonetSU 的 spring(0.73, 360) 弹回原位。
+  void _settlePanel() {
+    _panelCtrl.value = _panelDrag;
+    _panelCtrl.animateWith(
+      SpringSimulation(_spring(0.73, 360), _panelDrag, 0, 0),
+    );
   }
 
   /// 让拖动速度按软弹簧衰减到 0，使拉伸自然回弹。
@@ -772,6 +800,8 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           final double dockWidth = constraints.maxWidth;
+          // 记下当前宽度，拖动时用来限制底栏橡皮筋位移的范围。
+          _dockWidth = dockWidth;
           final double tabWidth = count == 0
               ? dockWidth
               : (dockWidth - _dockInset * 2) / count;
@@ -808,10 +838,18 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
           final double lensCenterY = 7 + lensCenterYDock;
           final double lensLeft = lensCenterX - lensW / 2;
           final double lensTop = lensCenterY - lensH / 2;
-          // 指针相对透镜左上角的偏移，用于浮起时的反光光斑。
+          // 整条底栏的橡皮筋横向位移：拖动位移占底座宽度的比例，最多 4dp，按缓出曲线映射
+          // （对齐 MonetSU 的 panelOffset = 4.dp * sign * EaseOut(|fraction|)）。
+          final double panelFraction = dockWidth <= 0
+              ? 0
+              : (_panelDrag / dockWidth).clamp(-1.0, 1.0);
+          final double panelEase =
+              1 - math.pow(1 - panelFraction.abs(), 3).toDouble();
+          final double panelOffset = 4.0 * panelFraction.sign * panelEase;
+          // 指针相对透镜左上角的偏移（透镜随底栏一起平移 panelOffset），用于浮起时的反光光斑。
           final Offset? highlight = _pointerLocal == null
               ? null
-              : _pointerLocal! - Offset(lensLeft, lensTop);
+              : _pointerLocal! - Offset(lensLeft + panelOffset, lensTop);
           // 透镜背景用普通模糊（底座本身已是磨砂玻璃，这里只做很轻的柔化）；
           // 图标副本用透镜着色器，滤镜纹理正好等于透镜盒子大小，几何与着色器假设一致。
           final ImageFilter? blurFilter = lensBlend > 0.02
@@ -841,9 +879,11 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
             onHorizontalDragUpdate: (DragUpdateDetails d) => _onDragUpdate(d, tabWidth),
             onHorizontalDragEnd: (DragEndDetails _) => _onDragEnd(),
             onHorizontalDragCancel: _onDragCancel,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
+            child: Transform.translate(
+              offset: Offset(panelOffset, 0),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
                 // 第一层：磨砂胶囊底座，固定 64 高居中，上下各留 7 给浮起胶囊溢出。
                 Positioned(
                   left: 0,
@@ -943,7 +983,8 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                       ),
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
           );
         },
@@ -1018,7 +1059,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
         : ImageFiltered(imageFilter: glyphFilter, child: lensBox);
   }
 
-  /// 释放三组动画控制器、拖动 Ticker 与长按计时器，避免内存泄漏与迟到回调。
+  /// 释放四组动画控制器、拖动 Ticker 与长按计时器，避免内存泄漏与迟到回调。
   @override
   void dispose() {
     _liftTimer?.cancel();
@@ -1026,6 +1067,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _valueCtrl.dispose();
     _pressCtrl.dispose();
     _velocityCtrl.dispose();
+    _panelCtrl.dispose();
     super.dispose();
   }
 }

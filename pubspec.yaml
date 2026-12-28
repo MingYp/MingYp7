@@ -3,8 +3,8 @@
 name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
-# 版本名升级为 0.6.5；构建 145 底栏透镜显象修正（透镜图标盒子铺满整块近透明底，纹理尺寸才等于透镜盒子）。
-version: 0.6.5+145
+# 版本名升级为 0.6.6；构建 146 底栏拖动手感对齐 MonetSU（速度按全行程归一化、停手不归零、按压/回落同弹簧、底栏橡皮筋位移）。
+version: 0.6.6+146
 
 environment:
   sdk: ^3.13.3
