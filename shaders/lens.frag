@@ -3,9 +3,11 @@
 // 液态玻璃底栏「浮起胶囊」透镜着色器。
 // 公式对齐 MonetSU 使用的 Kyant AndroidLiquidGlass：
 //   RoundedRectRefractionWithDispersionShaderString + Lens.kt（refractionAmount 取负值）。
-// 引擎填入：u_size（滤镜纹理尺寸，vec2）、u_texture（透镜背后的画面）。
-// Dart 只写入：u_press（浮起进度 0..1）、u_dispersion（色散开关 0/1）。
-// 几何全部按 u_size 推导（胶囊铺满整个滤镜区域），不依赖逻辑像素与设备像素换算：
+// 引擎填入：u_size（滤镜纹理尺寸，物理像素 vec2）、u_texture（输入画面）。
+// Dart 写入：u_press（浮起进度 0..1）、u_dispersion（色散开关 0/1）。
+// 使用前提：被滤镜的组件必须铺满整个透镜盒子（含一层几乎透明的整块底色），
+// 这样引擎裁出的纹理尺寸正好等于透镜盒子，FlutterFragCoord 与 u_size 都按物理像素对齐。
+// 几何全部按 u_size 推导（胶囊铺满整个滤镜区域）：
 //   - 折射带高度 = 短边 * (10/56) * u_press（对应 MonetSU 在 56dp 胶囊里 lens(10.dp, 14.dp) 的比例）
 //   - 折射强度   = 短边 * (14/56) * u_press，向胶囊内部收拢，中心区域完全不变
 //   - 边缘按 7 段光谱做色散，四角彩边最明显
@@ -43,7 +45,7 @@ void main() {
   float sd = sdRoundedRect(p, halfSize, radius);
   float shortSide = min(size.x, size.y);
   // MonetSU 的透镜盒为 56dp 高、折射带 10dp、折射强度 14dp；这里按短边比例换算，
-  // 无论引擎给的纹理是逻辑像素还是设备像素，比例都一致。
+  // 无论纹理分辨率多少，比例都一致。
   float refractionHeight = shortSide * (10.0 / 56.0) * u_press;
   float refractionAmount = shortSide * (14.0 / 56.0) * u_press;
   // 默认原样采样：中心区域（离边缘超过折射带）完全不变。

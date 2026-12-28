@@ -3,8 +3,8 @@
 name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
-# 版本名升级为 0.6.2；构建 142 底栏透镜按 MonetSU 分层重做（强调色图标层画在透镜下方被折射采样，去掉白底与图标副本滤镜）。
-version: 0.6.2+142
+# 版本名升级为 0.6.5；构建 145 底栏透镜显象修正（透镜图标盒子铺满整块近透明底，纹理尺寸才等于透镜盒子）。
+version: 0.6.5+145
 
 environment:
   sdk: ^3.13.3
