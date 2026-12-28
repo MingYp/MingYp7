@@ -3,8 +3,8 @@
 name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
-# 版本名升级为 0.5.4；构建 138 底部导航液态玻璃透镜动画、水晶棋子工具图标与首页自定义（不含 AI 逻辑）。
-version: 0.5.4+138
+# 版本名升级为 0.5.5；构建 139 底栏浮起透镜折射图标副本与选中态高亮修正（对齐 MonetSU 效果，不含 AI 逻辑）。
+version: 0.5.5+139
 
 environment:
   sdk: ^3.13.3
