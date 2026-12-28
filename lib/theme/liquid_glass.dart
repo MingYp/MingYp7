@@ -17,6 +17,7 @@ import 'dart:ui' show FragmentProgram, FragmentShader, ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 
 // #region 视觉令牌
@@ -477,6 +478,12 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
   double _velocity = 0;
   double _lastSampleValue = 0;
   DateTime _lastSampleTime = DateTime.now();
+  // 拖动速度平滑：用 Ticker 按时间常数一阶逼近目标速度，
+  // 避免原始触摸速度忽正忽负导致胶囊拉伸忽大忽小、来回抖动。
+  Ticker? _dragTicker;
+  double _targetVelocity = 0;
+  DateTime _lastDragSampleTime = DateTime.now();
+  Duration _lastTickElapsed = Duration.zero;
 
   // 指针在组件内的位置：浮起时在胶囊上显示跟随指针的白色高光。
   Offset? _pointerLocal;
@@ -650,7 +657,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _pointerLocal = null;
   }
 
-  /// 横向拖动开始：立即浮起，记录起点并清零速度采样。
+  /// 横向拖动开始：立即浮起，记录起点并清零速度采样，启动速度平滑 Ticker。
   void _onDragStart(DragStartDetails details, double tabWidth) {
     _liftTimer?.cancel();
     _liftTimer = null;
@@ -661,13 +668,20 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     _pointerLocal = details.localPosition;
     _lastSampleValue = _valueCtrl.value;
     _lastSampleTime = DateTime.now();
+    _lastDragSampleTime = _lastSampleTime;
     _velocity = 0;
+    _targetVelocity = 0;
+    _lastTickElapsed = Duration.zero;
     _velocityCtrl.stop();
+    _dragTicker ??= createTicker(_onDragTick);
+    // 每次开始拖动都从 0 计时，保证一阶低通的 dt 计算正确。
+    if (_dragTicker!.isActive) _dragTicker!.stop();
+    _dragTicker!.start();
     _setPress(1, pressing: true);
     HapticFeedback.lightImpact();
   }
 
-  /// 横向拖动中：位置跟手，速度低通平滑后驱动胶囊液态拉伸。
+  /// 横向拖动中：位置跟手，只记录目标速度；实际速度由 Ticker 平滑逼近。
   void _onDragUpdate(DragUpdateDetails details, double tabWidth) {
     final int count = widget.items.length;
     if (count == 0) return;
@@ -678,21 +692,46 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     );
     _valueCtrl.value = raw;
     _pointerLocal = details.localPosition;
-    // 速度采样换算成 tab 单位/秒，再做低通平滑避免拉伸抖动。
+    // 速度采样换算成 tab 单位/秒并限幅，交给 Ticker 做时间常数平滑。
     final DateTime now = DateTime.now();
     final int dtUs = now.difference(_lastSampleTime).inMicroseconds;
     if (dtUs > 0) {
-      final double instVel = (raw - _lastSampleValue) / (dtUs / 1e6);
-      _velocity = _velocity * 0.7 + instVel * 0.3;
+      final double instVel = ((raw - _lastSampleValue) / (dtUs / 1e6))
+          .clamp(-10.0, 10.0);
+      _targetVelocity = instVel;
       _lastSampleValue = raw;
       _lastSampleTime = now;
+      _lastDragSampleTime = now;
     }
     setState(() {});
+  }
+
+  /// 拖动期间每帧平滑速度：时间常数 0.12s 一阶低通，停手超过 80ms 目标速度归零，
+  /// 让胶囊拉伸平滑跟随手指，不会因事件速度抖动而忽大忽小。
+  void _onDragTick(Duration elapsed) {
+    final double dt = (elapsed - _lastTickElapsed).inMicroseconds / 1e6;
+    _lastTickElapsed = elapsed;
+    // 一段时间没有新的位置事件说明手指停住，拉伸目标归零自然回落。
+    if (DateTime.now().difference(_lastDragSampleTime).inMilliseconds > 80) {
+      _targetVelocity = 0;
+    }
+    if (dt <= 0) return;
+    final double alpha = 1 - math.exp(-dt / 0.12);
+    _velocity += (_targetVelocity - _velocity) * alpha;
+    if (mounted) setState(() {});
+  }
+
+  /// 停止拖动速度平滑 Ticker，交给速度弹簧做松手回弹。
+  void _stopDragTicker() {
+    _targetVelocity = 0;
+    _dragTicker?.stop();
+    _lastTickElapsed = Duration.zero;
   }
 
   /// 横向拖动结束：吸附最近一项并让速度弹簧归零，位置接近后胶囊回落。
   void _onDragEnd() {
     _dragging = false;
+    _stopDragTicker();
     final int count = widget.items.length;
     final int target = count == 0
         ? 0
@@ -709,6 +748,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
   /// 拖动被取消：位置退回当前选中项并让速度归零。
   void _onDragCancel() {
     _dragging = false;
+    _stopDragTicker();
     _releaseTarget = widget.selectedIndex.toDouble();
     _animateValueTo(widget.selectedIndex.toDouble(), releaseAfter: true);
     _decayVelocity();
@@ -763,7 +803,10 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
           final double lensW = tabWidth * scaleX;
           final double lensH = _pillHeight * scaleY;
           final double lensCenterX = pillLeft + tabWidth / 2;
-          final double lensCenterY = 7 + _dockInset + _pillHeight / 2;
+          // 透镜中心在底座坐标系里的垂直位置（底座 64 高，胶囊 56 居中 → 32）；
+          // 组件坐标比底座坐标整体下移 7（顶部留给浮起溢出）。
+          final double lensCenterYDock = _dockInset + _pillHeight / 2;
+          final double lensCenterY = 7 + lensCenterYDock;
           final double lensLeft = lensCenterX - lensW / 2;
           final double lensTop = lensCenterY - lensH / 2;
           // 指针相对透镜左上角的偏移，用于浮起时的反光光斑。
@@ -803,7 +846,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                   ..setFloat(5, lensHalfWidthPx)
                   ..setFloat(6, lensHalfHeightPx)
                   ..setFloat(7, lensCenterX * dpr)
-                  ..setFloat(8, lensCenterY * dpr);
+                  ..setFloat(8, lensCenterYDock * dpr);
                 glyphFilter = ImageFilter.shader(
                   glyphShader,
                   filterQuality: FilterQuality.low,
@@ -866,36 +909,44 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                     ),
                   ),
                 ),
-                // 第三层：正常图标与文字；被浮起透镜盖住的最近一项随透镜显现淡出，避免重影。
+                // 第三层：正常图标与文字；浮起时按透镜胶囊形状挖空，避免透镜背景采样到
+                // 正常图标而与透镜内的蓝色折射副本叠成重影与彩边乱色。
                 Positioned(
                   left: 0,
                   right: 0,
                   top: 7,
                   height: _dockHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.all(_dockInset),
-                    child: Row(
-                      children: <Widget>[
-                        for (int index = 0; index < count; index++)
-                          Expanded(
-                            child: Builder(
-                              builder: (BuildContext _) {
-                                // 离选中位置越近越接近强调色，胶囊滑动时颜色跟着渐变。
-                                final double near =
-                                    (1 - (value - index).abs()).clamp(0.0, 1.0);
-                                return _GlassNavButton(
-                                  item: widget.items[index],
-                                  selected: index == widget.selectedIndex,
-                                  active: index == widget.selectedIndex,
-                                  // 浮起时正常层退回普通文字色，强调色交给透镜内的副本。
-                                  colorT: near * (1 - lensBlend),
-                                  scale: 1,
-                                  onTap: () => _selectIndex(index),
-                                );
-                              },
+                  child: ClipPath(
+                    clipper: lensBlend > 0.01
+                        ? _LensCutoutClipper(
+                            Rect.fromLTWH(lensLeft, lensTop - 7, lensW, lensH),
+                          )
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(_dockInset),
+                      child: Row(
+                        children: <Widget>[
+                          for (int index = 0; index < count; index++)
+                            Expanded(
+                              child: Builder(
+                                builder: (BuildContext _) {
+                                  // 离选中位置越近越接近强调色，胶囊滑动时颜色跟着渐变。
+                                  final double near =
+                                      (1 - (value - index).abs()).clamp(0.0, 1.0);
+                                  return _GlassNavButton(
+                                    item: widget.items[index],
+                                    selected: index == widget.selectedIndex,
+                                    active: index == widget.selectedIndex,
+                                    // 浮起时正常层退回普通文字色，强调色交给透镜内的副本。
+                                    colorT: near * (1 - lensBlend),
+                                    scale: 1,
+                                    onTap: () => _selectIndex(index),
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -919,7 +970,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
                           lensW: lensW,
                           lensH: lensH,
                           lensCenterX: lensCenterX,
-                          lensCenterY: lensCenterY,
+                          lensCenterYDock: lensCenterYDock,
                           value: value,
                           glyphFilter: glyphFilter,
                         ),
@@ -942,7 +993,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     required double lensW,
     required double lensH,
     required double lensCenterX,
-    required double lensCenterY,
+    required double lensCenterYDock,
     required double value,
     required ImageFilter? glyphFilter,
   }) {
@@ -977,7 +1028,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     if (glyphFilter != null) {
       row = ImageFiltered(imageFilter: glyphFilter, child: row);
     }
-    // 在透镜自己的坐标系里平移整条导航栏，使透镜中心（lensCenterX, lensCenterY）
+    // 在透镜自己的坐标系里平移整条导航栏，使透镜中心（lensCenterX, lensCenterYDock）
     // 正好落在透镜盒子的中心；不缩放，保证图标 1:1 与正常图标重合。
     return SizedBox(
       width: lensW,
@@ -987,7 +1038,7 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
         children: <Widget>[
           Positioned(
             left: lensW / 2 - lensCenterX,
-            top: lensH / 2 - lensCenterY,
+            top: lensH / 2 - lensCenterYDock,
             width: dockWidth,
             height: _dockHeight,
             child: row,
@@ -997,15 +1048,45 @@ class _GlassPillNavBarState extends State<GlassPillNavBar>
     );
   }
 
-  /// 释放三组动画控制器与长按计时器，避免内存泄漏与迟到回调。
+  /// 释放三组动画控制器、拖动 Ticker 与长按计时器，避免内存泄漏与迟到回调。
   @override
   void dispose() {
     _liftTimer?.cancel();
+    _dragTicker?.dispose();
     _valueCtrl.dispose();
     _pressCtrl.dispose();
     _velocityCtrl.dispose();
     super.dispose();
   }
+}
+
+/// 正常图标层的挖空裁剪：在透镜位置挖掉一个胶囊形空洞，
+/// 让透镜区域只显示折射副本，不再叠出正常图标的重影与彩色杂边。
+class _LensCutoutClipper extends CustomClipper<Path> {
+  /// 构造：传入透镜在正常图标层坐标系里的矩形。
+  const _LensCutoutClipper(this.lensRect);
+
+  /// 透镜矩形（正常图标层坐标系，胶囊形即圆角等于高度一半）。
+  final Rect lensRect;
+
+  /// 构建「整层矩形减去透镜胶囊」的奇偶填充路径。
+  @override
+  Path getClip(Size size) {
+    return Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          lensRect,
+          Radius.circular(lensRect.height / 2),
+        ),
+      );
+  }
+
+  /// 透镜位置变化时重新计算裁剪路径。
+  @override
+  bool shouldReclip(_LensCutoutClipper oldClipper) =>
+      oldClipper.lensRect != lensRect;
 }
 
 /// 静止态选中高亮（图一）：一层浅灰/浅白的半透明胶囊，盖在底座上但不遮挡图标。

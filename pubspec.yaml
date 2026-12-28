@@ -3,8 +3,8 @@
 name: mingyp
 description: "A new Flutter project."
 publish_to: 'none'
-# 版本名升级为 0.6.0；构建 140 底栏透镜按 MonetSU/Kyant 公式重写（修复上下颠倒、图标不放大、边缘折射色散）。
-version: 0.6.0+140
+# 版本名升级为 0.6.1；构建 141 底栏拖动修正（透镜区挖空正常图标避免重影乱色、速度平滑避免胶囊忽大忽小）。
+version: 0.6.1+141
 
 environment:
   sdk: ^3.13.3
