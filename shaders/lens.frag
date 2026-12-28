@@ -1,19 +1,17 @@
 #include <flutter/runtime_effect.glsl>
 
-// 液态玻璃底栏「浮起胶囊」透镜折射着色器。
+// 液态玻璃底栏「浮起胶囊」透镜着色器。
 // 公式对齐 MonetSU 使用的 Kyant AndroidLiquidGlass：
 //   RoundedRectRefractionWithDispersionShaderString + Lens.kt（refractionAmount 取负值）。
-// 引擎填入：u_size（滤镜纹理尺寸，vec2）、u_texture（输入纹理）。
-// Dart 写入：u_height（折射带高度 px）、u_amount（折射强度 px）、u_dispersion（色散开关 0/1）、
-//           u_halfSize（胶囊半宽/半高 px）、u_center（胶囊中心在纹理里的位置 px）。
-// 效果：中心区域原样采样；只有靠近胶囊边缘的一圈向胶囊内部折射（凸透镜式弯折），
-//       并沿对角线方向做 7 段光谱色散，边缘四角出现青紫彩边。
+// 引擎填入：u_size（滤镜纹理尺寸，vec2）、u_texture（透镜背后的画面）。
+// Dart 只写入：u_press（浮起进度 0..1）、u_dispersion（色散开关 0/1）。
+// 几何全部按 u_size 推导（胶囊铺满整个滤镜区域），不依赖逻辑像素与设备像素换算：
+//   - 折射带高度 = 短边 * (10/56) * u_press（对应 MonetSU 在 56dp 胶囊里 lens(10.dp, 14.dp) 的比例）
+//   - 折射强度   = 短边 * (14/56) * u_press，向胶囊内部收拢，中心区域完全不变
+//   - 边缘按 7 段光谱做色散，四角彩边最明显
 uniform vec2 u_size;
-uniform float u_height;
-uniform float u_amount;
+uniform float u_press;
 uniform float u_dispersion;
-uniform vec2 u_halfSize;
-uniform vec2 u_center;
 uniform sampler2D u_texture;
 
 out vec4 fragColor;
@@ -39,20 +37,24 @@ vec2 gradSdRoundedRect(vec2 p, vec2 halfSize, float radius) {
 void main() {
   vec2 size = u_size;
   vec2 coord = FlutterFragCoord().xy;
-  vec2 halfSize = u_halfSize;
-  vec2 p = coord - u_center;
+  vec2 halfSize = size * 0.5;
+  vec2 p = coord - halfSize;
   float radius = min(halfSize.x, halfSize.y);
   float sd = sdRoundedRect(p, halfSize, radius);
-  // 默认原样采样：中心区域（离边缘超过折射带）与无折射时都走这里。
+  float shortSide = min(size.x, size.y);
+  // MonetSU 的透镜盒为 56dp 高、折射带 10dp、折射强度 14dp；这里按短边比例换算，
+  // 无论引擎给的纹理是逻辑像素还是设备像素，比例都一致。
+  float refractionHeight = shortSide * (10.0 / 56.0) * u_press;
+  float refractionAmount = shortSide * (14.0 / 56.0) * u_press;
+  // 默认原样采样：中心区域（离边缘超过折射带）完全不变。
   vec4 color = texture(u_texture, coord / size);
-  if (u_height > 0.0 && -sd < u_height) {
+  if (refractionHeight > 0.0 && -sd < refractionHeight) {
     // 越靠近边缘弯曲越强：t 在边界为 1、在折射带内缘为 0。
-    float t = clamp(1.0 + sd / u_height, 0.0, 1.0);
+    float t = clamp(1.0 + sd / refractionHeight, 0.0, 1.0);
     float circleMap = 1.0 - sqrt(1.0 - t * t);
     // 负号让采样点朝胶囊内部收拢，形成凸透镜式弯折（Kyant 传入的 refractionAmount 为负）。
-    float d = circleMap * (-u_amount);
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    vec2 grad = normalize(gradSdRoundedRect(p, halfSize, gradRadius));
+    float d = circleMap * (-refractionAmount);
+    vec2 grad = normalize(gradSdRoundedRect(p, halfSize, radius));
     vec2 refracted = coord + d * grad;
     if (u_dispersion > 0.5) {
       // 7 段光谱色散：对角线方向偏移最大，四角彩边最明显。
