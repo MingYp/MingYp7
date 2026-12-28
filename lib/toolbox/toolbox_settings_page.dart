@@ -20,10 +20,21 @@ import 'storage_management_page.dart';
 /// 明暗选择和排序复用主应用设置，不创建另一份私有状态。
 class ToolboxSettingsPage extends StatelessWidget {
   /// 根应用传入同一控制器，切换主题后当前路由和工具状态保持不变。
-  const ToolboxSettingsPage({super.key, required this.controller});
+  const ToolboxSettingsPage({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+    this.bottomInset = 32,
+  });
 
   /// 由根应用管理生命周期，设置页关闭时不会释放它。
   final ToolboxController controller;
+
+  /// 是否嵌入「我的」Tab：为 true 时不画 Scaffold/AppBar，只返回居中设置列表。
+  final bool embedded;
+
+  /// 列表底部留白：独立打开用 32，嵌入 Tab 时由外层传入更大值避开悬浮导航。
+  final double bottomInset;
 
   // 分区之间的一段空白：比卡片内的行距大得多，一眼能看出上下是两组设置。
   static const double _sectionGap = 28;
@@ -42,14 +53,9 @@ class ToolboxSettingsPage extends StatelessWidget {
         // 工具目录按稳定身份索引，显示名称调整不会串改偏好。
         for (final ToolboxTool tool in toolboxTools) tool.id: tool,
       };
-      return Scaffold(
-        appBar: AppBar(title: const Text('工具箱设置')),
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      // 先构建居中设置列表：独立打开与嵌入「我的」Tab 共用同一份内容。
+      final Widget list = ListView(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, bottomInset),
                 children: <Widget>[
                   // 首次加载还没结果：顶部细进度条。
                   if (!controller.loaded && controller.error == null)
@@ -147,9 +153,9 @@ class ToolboxSettingsPage extends StatelessWidget {
                   ),
                   const AppCaption('仅影响工具箱普通页面。阅读的纸面主题与系统悬浮小窗保持各自设置。'),
                   const SizedBox(height: _sectionGap),
-                  // ── 首页布局：列表 / 卡片 / 宫格 ──
-                  const AppSectionTitle('首页布局'),
-                  const AppCaption('决定首页入口怎么排。首页右上角也能随时切换，两处是同一个设置。'),
+                  // ── 工具页布局：列表 / 卡片 / 宫格 ──
+                  const AppSectionTitle('工具页布局'),
+                  const AppCaption('决定工具 Tab 入口怎么排。工具页右上角也能随时切换，两处是同一个设置。'),
                   const SizedBox(height: 8),
                   Card(
                     margin: EdgeInsets.zero,
@@ -304,10 +310,18 @@ class ToolboxSettingsPage extends StatelessWidget {
                       child: LinearProgressIndicator(),
                     ),
                 ],
-              ),
-            ),
-          ),
+              );
+      final Widget centered = Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: list,
         ),
+      );
+      // 嵌入「我的」Tab 时不重复画 Scaffold/AppBar，由壳层提供标题与安全区。
+      if (embedded) return centered;
+      return Scaffold(
+        appBar: AppBar(title: const Text('工具箱设置')),
+        body: SafeArea(child: centered),
       );
     },
   );

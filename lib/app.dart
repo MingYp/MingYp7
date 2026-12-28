@@ -26,7 +26,7 @@ import 'features/timer/alarm_platform.dart';
 import 'features/timer/alarm_ringing_page.dart';
 import 'features/timer/timer_client.dart';
 import 'features/timer/timer_page.dart';
-import 'pages/home_page.dart';
+import 'pages/app_shell.dart';
 import 'features/notes/notes_repository.dart';
 import 'features/notes/notes_images_domain.dart';
 import 'features/notes/notes_editor_domain.dart';
@@ -370,7 +370,7 @@ class _MingYpAppState extends State<MingYpApp> {
         pageBuilder: (_, _, _) => const AlarmRingingPage(),
       );
     },
-    home: HomePage(settings: _settings),
+    home: AppShell(settings: _settings),
   );
 }
 
